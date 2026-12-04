@@ -17,7 +17,7 @@ final class ObserveGrid: NSObject, NSWindowDelegate {
     }
 
     func start() {
-        window.title = "观察 \(targets.count) 台设备"
+        window.title = localized("观察 %1$@ 台设备", String(describing: targets.count))
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.collectionBehavior.insert(.fullScreenPrimary)
@@ -66,11 +66,11 @@ final class ObserveGrid: NSObject, NSWindowDelegate {
         name.font = .systemFont(ofSize: 13, weight: .semibold)
         name.lineBreakMode = .byTruncatingTail
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let control = NSButton(title: "控制桌面", target: self, action: #selector(openControl(_:)))
+        let control = NSButton(title: localized("控制桌面"), target: self, action: #selector(openControl(_:)))
         control.tag = index
         let header = NSStackView(views: [name, NSView(), control])
         let photo = RemoteDisplay()
-        let status = NSTextField(labelWithString: "正在连接…")
+        let status = NSTextField(labelWithString: localized("正在连接…"))
         tiles[index] = (wire, photo, status)
         status.textColor = .secondaryLabelColor
         status.font = .systemFont(ofSize: 11)
@@ -96,7 +96,7 @@ final class ObserveGrid: NSObject, NSWindowDelegate {
             do {
                 try await RFBClient(wire: wire).run(password: login.password, username: login.username, windowHost: false) { _ in
                     guard self?.tiles[index]?.wire === wire else { return }
-                    status?.stringValue = "已连接"
+                    status?.stringValue = localized("已连接")
                 } frame: { frame in
                     timeout.cancel()
                     guard self?.tiles[index]?.wire === wire else { return }
@@ -116,7 +116,7 @@ final class ObserveGrid: NSObject, NSWindowDelegate {
         let (mac, password) = targets[sender.tag]
         if let tile = tiles.removeValue(forKey: sender.tag) {
             tile.wire.cancel()
-            tile.status.stringValue = "已移至独立窗口"
+            tile.status.stringValue = localized("已移至独立窗口")
             tile.status.toolTip = nil
             tile.display.isHidden = true
         }

@@ -61,7 +61,7 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         self.tunnelWindow = tunnelWindow
         self.focusConnection = focusConnection
         super.init()
-        window.title = "设备与任务"
+        window.title = localized("设备与任务")
         window.minSize = NSSize(width: 900, height: 600)
         window.isReleasedWhenClosed = false
         makeLayout()
@@ -87,14 +87,14 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
                 guard data.jobs[index].started != nil, data.jobs[index].finished == nil else { continue }
                 data.jobs[index].finished = Date()
                 interrupted = true
-                data.jobs[index].results.append(TaskResult(host: "客户端", succeeded: false,
-                    output: "上次运行中断。请核对远端状态后手动重试未确认的目标。"))
+                data.jobs[index].results.append(TaskResult(host: localized("客户端"), succeeded: false,
+                    output: localized("上次运行中断。请核对远端状态后手动重试未确认的目标。")))
             }
             if interrupted { _ = save() }
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return
         } catch {
-            alert("无法读取设备和任务", error.localizedDescription)
+            alert(localized("无法读取设备和任务"), error.localizedDescription)
         }
     }
 
@@ -106,7 +106,7 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
             try JSONEncoder().encode(data).write(to: fileURL, options: .atomic)
             return true
         } catch {
-            status.stringValue = "无法保存设备和任务。\(error.localizedDescription)"
+            status.stringValue = localized("无法保存设备和任务。%1$@", String(describing: error.localizedDescription))
             return false
         }
     }
@@ -137,11 +137,11 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     }
 
     private func scroll(_ table: NSTableView, columns: [(String, CGFloat)]) -> NSScrollView {
-        for (title, width) in columns {
-            let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(title))
-            column.title = title
+        for (key, width) in columns {
+            let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(key))
+            column.title = localized(key)
             column.width = width
-            column.minWidth = title == "最近诊断" ? 82 : 54
+            column.minWidth = key == "最近诊断" ? 82 : 54
             column.resizingMask = .autoresizingMask
             table.addTableColumn(column)
         }
@@ -163,7 +163,7 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     private func makeLayout() {
         window.backgroundColor = .fleetBackground
         window.titlebarAppearsTransparent = true
-        let quickButton = button("快速连接", #selector(openQuick), symbol: "arrow.up.right")
+        let quickButton = button(localized("快速连接"), #selector(openQuick), symbol: "arrow.up.right")
         let titleAction = NSTitlebarAccessoryViewController()
         titleAction.layoutAttribute = .right
         quickButton.frame = CGRect(origin: .zero, size: quickButton.intrinsicContentSize)
@@ -173,18 +173,18 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         status.font = .systemFont(ofSize: 13)
         status.textColor = .secondaryLabelColor
         status.lineBreakMode = .byTruncatingTail
-        let heading = stack([label("远程设备", size: 27, weight: .bold), status], vertical: true, spacing: 3)
-        let top = stack([heading, NSView(), button("发现设备", #selector(discover)),
-                         button("添加设备", #selector(add), kind: .secondary, symbol: "plus")], spacing: 12)
+        let heading = stack([label(localized("远程设备"), size: 27, weight: .bold), status], vertical: true, spacing: 3)
+        let top = stack([heading, NSView(), button(localized("发现设备"), #selector(discover)),
+                         button(localized("添加设备"), #selector(add), kind: .secondary, symbol: "plus")], spacing: 12)
 
         let deviceSection = makeDeviceList()
         let inspector = makeInspector()
         let upper = columns(left: deviceSection, right: inspector, leftRatio: 0.55, spacing: 31)
         upper.heightAnchor.constraint(greaterThanOrEqualToConstant: 237).isActive = true
 
-        taskCancelButton = button("取消待运行任务", #selector(cancelJob))
-        taskExportButton = button("导出结果", #selector(exportResults))
-        let history = stack([label("任务记录", size: 22, weight: .bold), NSView(),
+        taskCancelButton = button(localized("取消待运行任务"), #selector(cancelJob))
+        taskExportButton = button(localized("导出结果"), #selector(exportResults))
+        let history = stack([label(localized("任务记录"), size: 22, weight: .bold), NSView(),
                              taskCancelButton, taskExportButton], spacing: 14)
         let lower = makeTaskPanels()
         lower.heightAnchor.constraint(greaterThanOrEqualToConstant: 153).isActive = true
@@ -211,7 +211,7 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     }
 
     private func makeDeviceList() -> NSView {
-        filter.placeholderString = "搜索设备、地址或标签"
+        filter.placeholderString = localized("搜索设备、地址或标签")
         filter.delegate = self
         filter.setContentHuggingPriority(.defaultLow, for: .horizontal)
         group.target = self
@@ -228,7 +228,7 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         filters.widthAnchor.constraint(equalTo: panel.widthAnchor).isActive = true
         devicePanel.widthAnchor.constraint(equalTo: panel.widthAnchor).isActive = true
         devicePanel.heightAnchor.constraint(greaterThanOrEqualToConstant: 125).isActive = true
-        emptyDevices = fleetEmptyState(symbol: "desktopcomputer", text: "暂无设备", overlaying: devicePanel)
+        emptyDevices = fleetEmptyState(symbol: "desktopcomputer", text: localized("暂无设备"), overlaying: devicePanel)
         return panel
     }
 
@@ -244,8 +244,8 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         deviceNotes.textColor = .secondaryLabelColor
 
         let metadata = NSGridView(views: [
-            [label("分组", size: 13, color: .secondaryLabelColor), deviceGroup],
-            [label("SSH 账号", size: 13, color: .secondaryLabelColor), deviceSSH]
+            [label(localized("分组"), size: 13, color: .secondaryLabelColor), deviceGroup],
+            [label(localized("SSH 账号"), size: 13, color: .secondaryLabelColor), deviceSSH]
         ])
         metadata.columnSpacing = 16
         metadata.rowSpacing = 3
@@ -258,30 +258,30 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         deviceImage.imageScaling = .scaleProportionallyDown
         deviceImage.widthAnchor.constraint(equalToConstant: 85).isActive = true
         deviceImage.heightAnchor.constraint(equalToConstant: 70).isActive = true
-        deviceMenuButton = button("设备设置", #selector(showDeviceMenu(_:)), symbol: "ellipsis")
+        deviceMenuButton = button(localized("设备设置"), #selector(showDeviceMenu(_:)), symbol: "ellipsis")
         deviceMenuButton.imagePosition = .imageTrailing
-        deviceMenuButton.toolTip = "编辑设备资料或移除设备"
+        deviceMenuButton.toolTip = localized("编辑设备资料或移除设备")
         let hero = stack([deviceImage, texts, NSView(), deviceMenuButton], spacing: 10)
         hero.alignment = .top
 
-        let control = button("控制桌面", #selector(control), kind: .primary)
-        control.toolTip = "打开完整远程桌面并使用本机鼠标和键盘操作"
+        let control = button(localized("控制桌面"), #selector(control), kind: .primary)
+        control.toolTip = localized("打开完整远程桌面并使用本机鼠标和键盘操作")
         control.widthAnchor.constraint(greaterThanOrEqualToConstant: 86).isActive = true
-        let observe = button("查看桌面", #selector(observe))
-        observe.toolTip = "只查看远端桌面画面，支持同时查看多台设备"
-        otherConnectionButton = button("其他连接", #selector(showOtherConnections(_:)), symbol: "chevron.down")
+        let observe = button(localized("查看桌面"), #selector(observe))
+        observe.toolTip = localized("只查看远端桌面画面，支持同时查看多台设备")
+        otherConnectionButton = button(localized("其他连接"), #selector(showOtherConnections(_:)), symbol: "chevron.down")
         otherConnectionButton.imagePosition = .imageTrailing
-        otherConnectionButton.toolTip = "通过 SSH 连接，或在苹果屏幕共享中打开"
+        otherConnectionButton.toolTip = localized("通过 SSH 连接，或在苹果屏幕共享中打开")
         let sessionActions = stack([control, observe, otherConnectionButton], spacing: 8)
-        remoteWindowButton = button("打开远端窗口", #selector(sshWindow), symbol: "macwindow")
-        remoteWindowButton.toolTip = "选择远端 Mac 上已打开的应用窗口，在本机独立显示"
+        remoteWindowButton = button(localized("打开远端窗口"), #selector(sshWindow), symbol: "macwindow")
+        remoteWindowButton.toolTip = localized("选择远端 Mac 上已打开的应用窗口，在本机独立显示")
 
         configureTaskPicker()
-        runTaskButton = button("运行", #selector(performAction))
-        scheduleTaskButton = button("定时", #selector(schedule))
-        let jobTemplates = button("模板", #selector(templates))
+        runTaskButton = button(localized("运行"), #selector(performAction))
+        scheduleTaskButton = button(localized("定时"), #selector(schedule))
+        let jobTemplates = button(localized("模板"), #selector(templates))
         let taskActions = stack([actions, NSView(), runTaskButton, scheduleTaskButton, jobTemplates], spacing: 5)
-        let taskSection = stack([label("管理任务", size: 14, weight: .semibold), taskActions], vertical: true, spacing: 5)
+        let taskSection = stack([label(localized("管理任务"), size: 14, weight: .semibold), taskActions], vertical: true, spacing: 5)
         taskActions.widthAnchor.constraint(equalTo: taskSection.widthAnchor).isActive = true
         let separator = NSBox()
         separator.boxType = .separator
@@ -296,9 +296,9 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     }
 
     private func configureTaskPicker() {
-        actions.addItem(withTitle: "选择任务…")
+        actions.addItem(withTitle: localized("选择任务…"))
         for category in AdminAction.Category.allCases {
-            actions.menu?.addItem(.sectionHeader(title: category.rawValue))
+            actions.menu?.addItem(.sectionHeader(title: category.title))
             for action in AdminAction.allCases where action.category == category {
                 actions.addItem(withTitle: action.title)
                 actions.lastItem?.representedObject = action.rawValue
@@ -320,7 +320,7 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         runTaskButton.isEnabled = enabled
         scheduleTaskButton.isEnabled = enabled
         let needsSetup = chosenTask?.requiresSSH == true && selected.contains { !$0.validSSH }
-        let hint = needsSetup ? "先填写所选设备的 SSH 账号，再继续任务" : nil
+        let hint = needsSetup ? localized("先填写所选设备的 SSH 账号，再继续任务") : nil
         runTaskButton.toolTip = hint
         scheduleTaskButton.toolTip = hint
     }
@@ -328,7 +328,7 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     private func makeTaskPanels() -> NSView {
         let taskScroll = scroll(tasks, columns: [("计划时间", 146), ("任务", 142), ("目标", 75), ("状态", 80)])
         let taskPanel = scrollPanel(taskScroll)
-        emptyTasks = fleetEmptyState(symbol: "tray", text: "暂无任务记录", overlaying: taskPanel)
+        emptyTasks = fleetEmptyState(symbol: "tray", text: localized("暂无任务记录"), overlaying: taskPanel)
         return columns(left: taskPanel, right: taskResults, leftRatio: 0.56, spacing: 24)
     }
 
@@ -384,8 +384,8 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     private func refresh() {
         let selectedGroup = group.titleOfSelectedItem
         group.removeAllItems()
-        group.addItem(withTitle: "所有设备")
-        let names = Set(data.devices.flatMap(\.groupNames)).filter { $0 != "所有设备" }
+        group.addItem(withTitle: localized("所有设备"))
+        let names = Set(data.devices.flatMap(\.groupNames)).filter { $0 != localized("所有设备") }
         group.addItems(withTitles: names.sorted())
         if let selectedGroup { group.selectItem(withTitle: selectedGroup) }
         reloadDevices()
@@ -401,7 +401,7 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         devices.selectRowIndexes(selection, byExtendingSelection: false)
         reloadingDevices = false
         selectedDeviceIDs = Set(selectedDevices.map(\.id))
-        status.stringValue = "\(current.count) 台设备"
+        status.stringValue = localized("%1$@ 台设备", String(describing: current.count))
         emptyDevices.isHidden = !current.isEmpty
         showDevice()
     }
@@ -428,12 +428,12 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         let selection = selectedDevices
         let mac = selection.count == 1 ? selection.first : nil
         if let mac { deviceName.stringValue = mac.label }
-        else { deviceName.stringValue = selection.isEmpty ? "选择设备" : "已选 \(selection.count) 台设备" }
+        else { deviceName.stringValue = selection.isEmpty ? localized("选择设备") : localized("已选 %1$@ 台设备", String(describing: selection.count)) }
         deviceAddress.stringValue = mac.map(endpointLabel) ?? ""
         deviceAddress.isHidden = mac == nil
         deviceMetadata.isHidden = mac == nil
         deviceGroup.stringValue = mac.flatMap { $0.groups.isEmpty ? nil : $0.groups } ?? "—"
-        deviceSSH.stringValue = mac.map { $0.validSSH ? $0.sshUser : "未配置" } ?? ""
+        deviceSSH.stringValue = mac.map { $0.validSSH ? $0.sshUser : localized("未配置") } ?? ""
         deviceNotes.stringValue = mac?.notes ?? ""
         deviceNotes.toolTip = mac?.notes
         deviceNotes.isHidden = deviceNotes.stringValue.isEmpty
@@ -448,10 +448,10 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     @objc private func showDeviceMenu(_ sender: NSButton) {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        let editItem = menu.addItem(withTitle: "编辑设备", action: #selector(edit), keyEquivalent: "")
+        let editItem = menu.addItem(withTitle: localized("编辑设备"), action: #selector(edit), keyEquivalent: "")
         editItem.target = self
         editItem.isEnabled = selectedDevices.count == 1
-        let removeItem = menu.addItem(withTitle: selectedDevices.count > 1 ? "移除所选设备" : "移除设备",
+        let removeItem = menu.addItem(withTitle: selectedDevices.count > 1 ? localized("移除所选设备") : localized("移除设备"),
                                       action: #selector(remove), keyEquivalent: "")
         removeItem.target = self
         removeItem.isEnabled = !selectedDevices.isEmpty
@@ -474,12 +474,12 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     }
 
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-        guard let title = column?.title else { return nil }
+        guard let key = column?.identifier.rawValue else { return nil }
         if tableView === devices {
             let rows = showing
             guard rows.indices.contains(row) else { return nil }
             let mac = rows[row]
-            switch title {
+            switch key {
             case "设备":
                 let icon = NSImageView(image: hardwareImage(mac) ?? NSImage())
                 icon.symbolConfiguration = .init(pointSize: 24, weight: .regular, scale: .medium)
@@ -496,7 +496,7 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
             default:
                 let result = data.jobs.reversed().lazy.filter({ $0.plan.action == .check })
                     .compactMap { $0.results.first { $0.deviceID == mac.id } }.first
-                let text = result.map { $0.succeeded ? "端口可达" : "连接失败" } ?? "未检查"
+                let text = result.map { $0.succeeded ? localized("端口可达") : localized("连接失败") } ?? localized("未检查")
                 let dot = NSImageView(image: NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil) ?? NSImage())
                 dot.symbolConfiguration = .init(pointSize: 7, weight: .regular)
                 dot.contentTintColor = result.map { $0.succeeded ? .systemGreen : .systemRed } ?? .tertiaryLabelColor
@@ -507,17 +507,17 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         guard rows.indices.contains(row) else { return nil }
         let job = rows[row]
         let text: String
-        switch title {
+        switch key {
         case "计划时间": text = job.scheduled.formatted(date: .abbreviated, time: .shortened)
         case "任务": text = job.plan.action.title
         case "目标": text = String(job.devices.count)
         default:
             if job.finished != nil {
-                if job.started == nil { text = "已取消" }
-                else { text = job.results.allSatisfy(\.succeeded) ? "成功" : "有失败" }
-            } else { text = job.started == nil ? "等待" : "运行中" }
+                if job.started == nil { text = localized("已取消") }
+                else { text = job.results.allSatisfy(\.succeeded) ? localized("成功") : localized("有失败") }
+            } else { text = job.started == nil ? localized("等待") : localized("运行中") }
         }
-        return cell([label(text, size: 13)], trailingText: text, inset: title == "计划时间" ? 15 : 2)
+        return cell([label(text, size: 13)], trailingText: text, inset: key == "计划时间" ? 15 : 2)
     }
 
     private func cell(_ views: [NSView], trailingText: String, inset: CGFloat = 2) -> NSView {
@@ -560,12 +560,12 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     @objc private func openQuick() { quick() }
     @objc private func add() { editDevice(nil) }
     @objc private func edit() {
-        guard selectedDevices.count == 1, let mac = selectedDevices.first else { alert("请选择一台设备"); return }
+        guard selectedDevices.count == 1, let mac = selectedDevices.first else { alert(localized("请选择一台设备")); return }
         editDevice(mac)
     }
 
     private func editDevice(_ mac: ManagedMac?) {
-        let labels = ["名称", "主机或 IP", "VNC 端口", "SSH 账号", "SSH 端口", "分组（逗号分隔）", "备注", "唤醒用 MAC 地址", "唤醒广播 IP"]
+        let labels = [localized("名称"), localized("主机或 IP"), localized("VNC 端口"), localized("SSH 账号"), localized("SSH 端口"), localized("分组（逗号分隔）"), localized("备注"), localized("唤醒用 MAC 地址"), localized("唤醒广播 IP")]
         let values = [mac?.name ?? "", mac?.host ?? "", String(mac?.vncPort ?? 5900),
                       mac?.sshUser ?? "", String(mac?.sshPort ?? 22), mac?.groups ?? "", mac?.notes ?? "",
                       mac?.wakeMAC ?? "", mac?.wakeBroadcast ?? ""]
@@ -577,18 +577,18 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         grid.column(at: 1).xPlacement = .fill
         fields[0].widthAnchor.constraint(equalToConstant: 240).isActive = true
         var updated: ManagedMac?
-        let form = FleetFormPanel(title: mac == nil ? "添加远程设备" : "编辑设备",
-                                  explanation: "", form: grid, primary: "保存", firstResponder: fields[0]) {
+        let form = FleetFormPanel(title: mac == nil ? localized("添加远程设备") : localized("编辑设备"),
+                                  explanation: "", form: grid, primary: localized("保存"), firstResponder: fields[0]) {
             let valuesInForm = fields.map { $0.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
             guard let vnc = UInt16(valuesInForm[2]), let ssh = UInt16(valuesInForm[4]), vnc > 0, ssh > 0 else {
-                throw RemoteError("请输入 1–65535 之间的端口。")
+                throw RemoteError(localized("请输入 1–65535 之间的端口。"))
             }
             let item = ManagedMac(id: mac?.id ?? UUID(), name: valuesInForm[0], host: valuesInForm[1], vncPort: vnc,
                                   sshUser: valuesInForm[3], sshPort: ssh, groups: valuesInForm[5], notes: valuesInForm[6],
                                   wakeMAC: valuesInForm[7].isEmpty ? nil : valuesInForm[7],
                                   wakeBroadcast: valuesInForm[8].isEmpty ? nil : valuesInForm[8])
             guard item.validHost, item.sshUser.isEmpty || item.validSSH else {
-                throw RemoteError("主机地址或 SSH 账号无效。")
+                throw RemoteError(localized("主机地址或 SSH 账号无效。"))
             }
             updated = item
         }
@@ -613,15 +613,15 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
 
     private func openScreens(observe: Bool) {
         let selection = selectedDevices
-        guard !selection.isEmpty else { alert("请选择设备"); return }
+        guard !selection.isEmpty else { alert(localized("请选择设备")); return }
         guard !loginPromptActive else { return }
         let selected = selection.filter { !focusConnection($0.host) }
         guard !selected.isEmpty else { return }
-        if observe && selected.count > 12 { alert("一次最多观察 12 台设备"); return }
+        if observe && selected.count > 12 { alert(localized("一次最多观察 12 台设备")); return }
         loginPromptActive = true
         Task {
             defer { loginPromptActive = false }
-            let title = observe ? "查看远程桌面" : "控制远程桌面"
+            let title = observe ? localized("查看远程桌面") : localized("控制远程桌面")
             let targets: [(ManagedMac, DesktopLogin)]
             if selected.count == 1, let mac = selected.first {
                 let endpoint = DesktopEndpoint(host: mac.host, port: mac.vncPort)
@@ -638,10 +638,10 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
                 if stored.count == selected.count {
                     let choice = NSAlert()
                     choice.messageText = title
-                    choice.informativeText = "\(selected.count) 台设备已有各自的登录资料。"
-                    choice.addButton(withTitle: "使用已保存的账号")
-                    choice.addButton(withTitle: "手动输入")
-                    choice.addButton(withTitle: "取消")
+                    choice.informativeText = localized("%1$@ 台设备已有各自的登录资料。", String(describing: selected.count))
+                    choice.addButton(withTitle: localized("使用已保存的账号"))
+                    choice.addButton(withTitle: localized("手动输入"))
+                    choice.addButton(withTitle: localized("取消"))
                     let result = choice.runModal()
                     if result == .alertThirdButtonReturn { return }
                     if result == .alertFirstButtonReturn {
@@ -650,7 +650,7 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
                     }
                 }
                 guard let login = await promptDesktopLogin(in: window, title: title,
-                    message: "向所选设备使用同一组登录资料。可逐台连接并保存各自的账号。") else { return }
+                    message: localized("向所选设备使用同一组登录资料。可逐台连接并保存各自的账号。")) else { return }
                 targets = selected.map { ($0, login) }
             }
             openScreens(targets, observe: observe)
@@ -664,8 +664,8 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
 
     @objc private func showOtherConnections(_ sender: NSButton) {
         let menu = NSMenu()
-        for (title, action) in [("SSH · 完整桌面", #selector(sshDesktop)),
-                                ("苹果屏幕共享", #selector(systemSharing))] {
+        for (title, action) in [(localized("SSH · 完整桌面"), #selector(sshDesktop)),
+                                (localized("苹果屏幕共享"), #selector(systemSharing))] {
             menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY - 3), in: sender)
@@ -677,10 +677,10 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         loginPromptActive = true
         Task {
             defer { loginPromptActive = false }
-            guard let mac = configureSSH(for: [selected], operation: "连接远程桌面")?.first else { return }
+            guard let mac = configureSSH(for: [selected], operation: localized("连接远程桌面"))?.first else { return }
             guard let ssh = await connectSSH(mac) else { return }
             let endpoint = DesktopEndpoint(host: mac.host, port: mac.vncPort)
-            if let login = await promptDesktopLogin(in: window, title: "SSH · 完整桌面", message: mac.label,
+            if let login = await promptDesktopLogin(in: window, title: localized("SSH · 完整桌面"), message: mac.label,
                                                     endpoint: endpoint, username: mac.sshUser) {
                 tunnelDesktop(mac, login, ssh)
             }
@@ -692,7 +692,7 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         loginPromptActive = true
         Task {
             defer { loginPromptActive = false }
-            guard let mac = configureSSH(for: [selected], operation: "打开远端窗口")?.first,
+            guard let mac = configureSSH(for: [selected], operation: localized("打开远端窗口"))?.first,
                   let ssh = await connectSSH(mac) else { return }
             tunnelWindow(mac, ssh)
         }
@@ -701,21 +701,21 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     func connectSSH(_ mac: ManagedMac) async -> SSHLogin? {
         do { return try await sshLogin.login(to: mac) }
         catch {
-            alert("无法连接 SSH", error.localizedDescription)
+            alert(localized("无法连接 SSH"), error.localizedDescription)
             return nil
         }
     }
 
     func promptWindowPairing(_ mac: ManagedMac) async -> String? {
         let token = NSSecureTextField()
-        token.placeholderString = "配对码"
+        token.placeholderString = localized("配对码")
         token.widthAnchor.constraint(equalToConstant: 350).isActive = true
         var code = ""
-        let pairing = FleetFormPanel(title: "打开远端窗口",
-            explanation: "请在 \(mac.label) 的 Remote Window Host 点击「开始共享」，然后输入配对码。可以切回整桌面窗口查看。",
-            form: token, primary: "查找窗口", firstResponder: token) {
+        let pairing = FleetFormPanel(title: localized("打开远端窗口"),
+            explanation: localized("请在 %1$@ 的 Remote Window Host 点击「开始共享」，然后输入配对码。可以切回整桌面窗口查看。", String(describing: mac.label)),
+            form: token, primary: localized("查找窗口"), firstResponder: token) {
             code = token.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !code.isEmpty else { throw RemoteError("请输入配对码。") }
+            guard !code.isEmpty else { throw RemoteError(localized("请输入配对码。")) }
         }
         return await pairing.present(on: window) ? code : nil
     }
@@ -725,15 +725,15 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         for index in targets.indices where !targets[index].validSSH {
             let mac = targets[index]
             guard mac.validHost else {
-                alert("远端地址无效", "请在「设备设置 → 编辑设备」中更新 \(mac.label) 的地址。")
+                alert(localized("远端地址无效"), localized("请在「设备设置 → 编辑设备」中更新 %1$@ 的地址。", String(describing: mac.label)))
                 return nil
             }
             let account = NSTextField(string: mac.sshUser)
-            account.placeholderString = "远端 Mac 的登录短名称"
+            account.placeholderString = localized("远端 Mac 的登录短名称")
             let port = NSTextField(string: String(mac.sshPort == 0 ? 22 : mac.sshPort))
             let form = NSGridView(views: [
-                [NSTextField(labelWithString: "SSH 账号"), account],
-                [NSTextField(labelWithString: "SSH 端口"), port]
+                [NSTextField(labelWithString: localized("SSH 账号")), account],
+                [NSTextField(labelWithString: localized("SSH 端口")), port]
             ])
             form.columnSpacing = 12
             form.rowSpacing = 9
@@ -741,13 +741,13 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
             form.column(at: 1).xPlacement = .fill
             account.widthAnchor.constraint(equalToConstant: 235).isActive = true
             var item = mac
-            let prompt = FleetFormPanel(title: "为 \(mac.label) 配置 SSH",
-                explanation: "要继续「\(operation)」，请在远端 Mac 的「系统设置 → 通用 → 共享」中开启远程登录，并填写登录短名称。",
-                form: form, primary: "保存并继续", firstResponder: account) {
+            let prompt = FleetFormPanel(title: localized("为 %1$@ 配置 SSH", String(describing: mac.label)),
+                explanation: localized("要继续「%1$@」，请在远端 Mac 的「系统设置 → 通用 → 共享」中开启远程登录，并填写登录短名称。", String(describing: operation)),
+                form: form, primary: localized("保存并继续"), firstResponder: account) {
                 item.sshUser = account.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 item.sshPort = UInt16(port.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
                 guard item.validSSH else {
-                    throw RemoteError("请输入有效的 SSH 账号和 1–65535 之间的端口。")
+                    throw RemoteError(localized("请输入有效的 SSH 账号和 1–65535 之间的端口。"))
                 }
             }
             guard prompt.runModal() else { return nil }
@@ -765,7 +765,7 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         }
         guard save() else {
             data.devices = previous
-            alert("无法保存 SSH 配置", status.stringValue)
+            alert(localized("无法保存 SSH 配置"), status.stringValue)
             return nil
         }
         reloadDevices()
@@ -773,11 +773,11 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     }
 
     @objc private func systemSharing() {
-        guard selectedDevices.count == 1, let mac = selectedDevices.first else { alert("请选择一台设备"); return }
+        guard selectedDevices.count == 1, let mac = selectedDevices.first else { alert(localized("请选择一台设备")); return }
         guard !focusConnection(mac.host) else { return }
         Task {
             do { try await openSystemScreenSharing(DesktopEndpoint(host: mac.host, port: mac.vncPort)) }
-            catch { alert("系统屏幕共享无法启动", error.localizedDescription) }
+            catch { alert(localized("系统屏幕共享无法启动"), error.localizedDescription) }
         }
     }
 
@@ -788,7 +788,7 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         self.browser = browser
         browser.delegate = self
         browser.searchForServices(ofType: "_rfb._tcp.", inDomain: "local.")
-        status.stringValue = "正在发现局域网中提供 VNC 的设备…"
+        status.stringValue = localized("正在发现局域网中提供 VNC 的设备…")
         Task {
             try? await Task.sleep(for: .seconds(5))
             browser.stop()
@@ -815,13 +815,13 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
 
     private func offerDiscovered() {
         let new = discovered.filter { found in !data.devices.contains { $0.host == found.host && $0.vncPort == found.vncPort } }
-        status.stringValue = "\(new.count) 台可添加设备"
+        status.stringValue = localized("%1$@ 台可添加设备", String(describing: new.count))
         guard !new.isEmpty else { return }
         let prompt = NSAlert()
-        prompt.messageText = "添加发现的设备"
-        prompt.informativeText = new.map { "\($0.label) · \($0.host)" }.joined(separator: "\n")
-        prompt.addButton(withTitle: "全部添加")
-        prompt.addButton(withTitle: "取消")
+        prompt.messageText = localized("添加发现的设备")
+        prompt.informativeText = new.map { localized("%1$@ · %2$@", String(describing: $0.label), String(describing: $0.host)) }.joined(separator: "\n")
+        prompt.addButton(withTitle: localized("全部添加"))
+        prompt.addButton(withTitle: localized("取消"))
         if prompt.runModal() == .alertFirstButtonReturn {
             data.devices.append(contentsOf: new)
             _ = save()
@@ -843,17 +843,17 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         let mac = showing[row]
         Task {
             let prompt = NSAlert()
-            prompt.messageText = "上传 \(file.lastPathComponent)"
-            prompt.informativeText = "输入 \(mac.label) 上的远端目标目录。"
+            prompt.messageText = localized("上传 %1$@", String(describing: file.lastPathComponent))
+            prompt.informativeText = localized("输入 %1$@ 上的远端目标目录。", String(describing: mac.label))
             let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
             field.placeholderString = "/Users/\(mac.sshUser)/Downloads"
             prompt.accessoryView = field
-            prompt.addButton(withTitle: "上传")
-            prompt.addButton(withTitle: "取消")
+            prompt.addButton(withTitle: localized("上传"))
+            prompt.addButton(withTitle: localized("取消"))
             guard prompt.runModal() == .alertFirstButtonReturn else { return }
             let plan = AdminPlan(action: .upload, argument: field.stringValue, localPath: file.path)
             do { try plan.validate(); queue(plan, devices: [mac], scheduled: false) }
-            catch { alert("任务参数无效", error.localizedDescription) }
+            catch { alert(localized("任务参数无效"), error.localizedDescription) }
         }
         return true
     }
@@ -869,7 +869,7 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
 
     private func prepare(scheduled: Bool) {
         guard let action = chosenTask else { return }
-        if selectedDevices.isEmpty { alert("请选择任务目标"); return }
+        if selectedDevices.isEmpty { alert(localized("请选择任务目标")); return }
         var plan = AdminPlan(action: action)
         let prompt = NSAlert()
         prompt.messageText = action.title
@@ -877,8 +877,8 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         if let label = action.argumentLabel {
             prompt.informativeText = label
             prompt.accessoryView = field
-            prompt.addButton(withTitle: "继续")
-            prompt.addButton(withTitle: "取消")
+            prompt.addButton(withTitle: localized("继续"))
+            prompt.addButton(withTitle: localized("取消"))
             guard prompt.runModal() == .alertFirstButtonReturn else { return }
             plan.argument = field.stringValue
         }
@@ -886,24 +886,24 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
             let panel = NSOpenPanel()
             panel.canChooseDirectories = action != .install
             panel.canChooseFiles = action != .download
-            panel.message = action == .download ? "选择下载保存目录" : "选择要发送的本地文件"
+            panel.message = action == .download ? localized("选择下载保存目录") : localized("选择要发送的本地文件")
             if action == .install { panel.allowedContentTypes = [UTType(filenameExtension: "pkg") ?? .package] }
             guard panel.runModal() == .OK else { return }
             plan.localPath = panel.url?.path
         }
         do { try plan.validate() }
-        catch { alert("任务参数无效", error.localizedDescription); return }
+        catch { alert(localized("任务参数无效"), error.localizedDescription); return }
         queue(plan, devices: selectedDevices, scheduled: scheduled)
     }
 
     private func queue(_ plan: AdminPlan, devices: [ManagedMac], scheduled: Bool) {
-        guard !devices.isEmpty else { alert("请选择任务目标"); return }
+        guard !devices.isEmpty else { alert(localized("请选择任务目标")); return }
         guard let targets = plan.action.requiresSSH ? configureSSH(for: devices, operation: plan.action.title) : devices else { return }
         var date = Date()
         if scheduled || plan.action.needsConfirmation {
             let prompt = NSAlert()
-            prompt.messageText = scheduled ? "安排\(plan.action.title)" : "确认\(plan.action.title)"
-            prompt.informativeText = targets.map(\.label).joined(separator: "、")
+            prompt.messageText = scheduled ? localized("安排%1$@", String(describing: plan.action.title)) : localized("确认%1$@", String(describing: plan.action.title))
+            prompt.informativeText = targets.map(\.label).joined(separator: localized("、"))
             let picker = NSDatePicker(frame: NSRect(x: 0, y: 0, width: 280, height: 28))
             if scheduled {
                 picker.datePickerElements = [.yearMonthDay, .hourMinute]
@@ -911,8 +911,8 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
                 picker.minDate = Date()
                 prompt.accessoryView = picker
             }
-            prompt.addButton(withTitle: scheduled ? "保存任务" : "运行")
-            prompt.addButton(withTitle: "取消")
+            prompt.addButton(withTitle: scheduled ? localized("保存任务") : localized("运行"))
+            prompt.addButton(withTitle: localized("取消"))
             guard prompt.runModal() == .alertFirstButtonReturn else { return }
             if scheduled { date = picker.dateValue }
         }
@@ -925,14 +925,14 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
 
     @objc private func templates() {
         let prompt = NSAlert()
-        prompt.messageText = "任务模板"
-        prompt.informativeText = "可将选中的任务记录保存为模板。选择现有模板可在当前选中的设备上运行。"
+        prompt.messageText = localized("任务模板")
+        prompt.informativeText = localized("可将选中的任务记录保存为模板。选择现有模板可在当前选中的设备上运行。")
         let list = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 310, height: 26))
         list.addItems(withTitles: data.templates.map(\.name))
         prompt.accessoryView = list
-        prompt.addButton(withTitle: "运行模板")
-        prompt.addButton(withTitle: "保存所选记录")
-        prompt.addButton(withTitle: "取消")
+        prompt.addButton(withTitle: localized("运行模板"))
+        prompt.addButton(withTitle: localized("保存所选记录"))
+        prompt.addButton(withTitle: localized("取消"))
         switch prompt.runModal() {
         case .alertFirstButtonReturn:
             if data.templates.indices.contains(list.indexOfSelectedItem) {
@@ -946,12 +946,12 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
 
     private func saveTemplate(_ plan: AdminPlan) {
         let prompt = NSAlert()
-        prompt.messageText = "保存任务模板"
+        prompt.messageText = localized("保存任务模板")
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 270, height: 24))
         field.stringValue = plan.action.title
         prompt.accessoryView = field
-        prompt.addButton(withTitle: "保存")
-        prompt.addButton(withTitle: "取消")
+        prompt.addButton(withTitle: localized("保存"))
+        prompt.addButton(withTitle: localized("取消"))
         guard prompt.runModal() == .alertFirstButtonReturn else { return }
         let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
@@ -1001,7 +1001,7 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         guard plan.action.requiresSSH && mac.validSSH else { return await RemoteAdmin.run(plan, on: mac) }
         do {
             guard let login = try await sshLogin.login(to: mac) else {
-                return TaskResult(deviceID: mac.id, host: mac.label, succeeded: false, output: "已取消 SSH 连接。")
+                return TaskResult(deviceID: mac.id, host: mac.label, succeeded: false, output: localized("已取消 SSH 连接。"))
             }
             return await RemoteAdmin.run(plan, on: mac, login: login)
         } catch {
@@ -1018,7 +1018,7 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     }
 
     @objc private func exportResults() {
-        guard let job = selectedJob, !job.results.isEmpty else { alert("请选择已有结果的任务"); return }
+        guard let job = selectedJob, !job.results.isEmpty else { alert(localized("请选择已有结果的任务")); return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.commaSeparatedText]
         panel.nameFieldStringValue = "Remote Window Report.csv"
@@ -1027,17 +1027,17 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
             let body = ["=", "+", "-", "@", "\t", "\r", "\n"].contains(String(value.first ?? " ")) ? "'" + value : value
             return "\"" + body.replacingOccurrences(of: "\"", with: "\"\"") + "\""
         }
-        let rows = job.results.map { [field($0.host), field($0.succeeded ? "成功" : "失败"), field($0.output)].joined(separator: ",") }
-        let csv = "\u{FEFF}设备,状态,任务输出\r\n" + rows.joined(separator: "\r\n") + "\r\n"
+        let rows = job.results.map { [field($0.host), field($0.succeeded ? localized("成功") : localized("失败")), field($0.output)].joined(separator: ",") }
+        let csv = localized("﻿设备,状态,任务输出\r\n") + rows.joined(separator: "\r\n") + "\r\n"
         do { try csv.write(to: url, atomically: true, encoding: .utf8) }
-        catch { alert("无法导出任务结果", error.localizedDescription) }
+        catch { alert(localized("无法导出任务结果"), error.localizedDescription) }
     }
 
     private func alert(_ title: String, _ explanation: String = "") {
         let box = NSAlert()
         box.messageText = title
         box.informativeText = explanation
-        box.addButton(withTitle: "好")
+        box.addButton(withTitle: localized("好"))
         box.runModal()
     }
 }

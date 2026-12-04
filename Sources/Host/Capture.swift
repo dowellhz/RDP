@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 func shareableWindows() async throws -> [SCWindow] {
     guard CGPreflightScreenCaptureAccess() else {
-        throw RemoteError("请在远端的「隐私与安全性」中为 Remote Window Host 开启屏幕录制，然后重新打开辅助程序。")
+        throw RemoteError(localized("请在远端的「隐私与安全性」中为 Remote Window Host 开启屏幕录制，然后重新打开辅助程序。"))
     }
     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
     return content.windows.filter {
@@ -15,7 +15,7 @@ func shareableWindows() async throws -> [SCWindow] {
 }
 
 func windowInfo(_ window: SCWindow) -> RemoteWindow {
-    RemoteWindow(id: window.windowID, app: window.owningApplication?.applicationName ?? "应用",
+    RemoteWindow(id: window.windowID, app: window.owningApplication?.applicationName ?? localized("应用"),
                  title: window.title ?? "", ownerPID: window.owningApplication?.processID)
 }
 
@@ -29,13 +29,13 @@ struct CapturedWindow {
         for quality in [0.86, 0.65, 0.45] {
             let bytes = NSMutableData()
             guard let encoder = CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil) else {
-                throw RemoteError("无法编码窗口画面。")
+                throw RemoteError(localized("无法编码窗口画面。"))
             }
             CGImageDestinationAddImage(encoder, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
-            guard CGImageDestinationFinalize(encoder) else { throw RemoteError("无法编码窗口画面。") }
+            guard CGImageDestinationFinalize(encoder) else { throw RemoteError(localized("无法编码窗口画面。")) }
             if bytes.length <= 4_194_303 { return bytes as Data }
         }
-        throw RemoteError("窗口画面超出 VNC 编码大小。")
+        throw RemoteError(localized("窗口画面超出 VNC 编码大小。"))
     }
 }
 
@@ -57,7 +57,7 @@ final class WindowCapture {
             let windows = try await shareableWindows()
             guard let current = windows.first(where: {
                 $0.windowID == target.windowID && $0.owningApplication?.processID == target.owningApplication?.processID
-            }) else { throw RemoteError("所选窗口已关闭、最小化或离开当前桌面。") }
+            }) else { throw RemoteError(localized("所选窗口已关闭、最小化或离开当前桌面。")) }
             target = current
             refreshed = Date()
         }

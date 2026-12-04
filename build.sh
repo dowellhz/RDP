@@ -8,19 +8,21 @@ build_app() {
     local app="build/$title.app" plist="build/$title.app/Contents/Info.plist"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp Assets/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+    cp -R Assets/Localizations/. "$app/Contents/Resources/"
     cat > "$plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleName</key><string>$title</string>
 <key>CFBundleIdentifier</key><string>$bundle_id</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleExecutable</key><string>$executable</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>25</string>
-<key>CFBundleShortVersionString</key><string>0.2.23</string>
+<key>CFBundleVersion</key><string>26</string>
+<key>CFBundleShortVersionString</key><string>0.2.24</string>
 <key>CFBundleIconFile</key><string>AppIcon.icns</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
-<key>NSLocalNetworkUsageDescription</key><string>连接局域网内的 Mac 并显示远程桌面。</string>
+<key>NSLocalNetworkUsageDescription</key><string>Connect to Macs on the local network and display their remote desktops.</string>
 <key>NSBonjourServices</key><array><string>_rfb._tcp</string></array>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

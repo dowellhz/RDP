@@ -5,10 +5,10 @@ final class DesktopLoginForm: NSStackView, NSTextFieldDelegate {
     private let method = NSPopUpButton()
     private let username = NSTextField()
     private let password = NSSecureTextField()
-    private let passwordLabel = NSTextField(labelWithString: "密码")
-    private let usernameLabel = NSTextField(labelWithString: "账号")
-    private let remember = NSButton(checkboxWithTitle: "保存账号和密码", target: nil, action: nil)
-    private let forget = FleetButton("清除已保存", kind: .secondary, symbol: nil, target: nil, action: #selector(forgetLogin))
+    private let passwordLabel = NSTextField(labelWithString: localized("密码"))
+    private let usernameLabel = NSTextField(labelWithString: localized("账号"))
+    private let remember = NSButton(checkboxWithTitle: localized("保存账号和密码"), target: nil, action: nil)
+    private let forget = FleetButton(localized("清除已保存"), kind: .secondary, symbol: nil, target: nil, action: #selector(forgetLogin))
     private let keychainStatus = NSTextField(wrappingLabelWithString: "")
     private let fields: NSGridView
     private var endpoint: DesktopEndpoint?
@@ -19,7 +19,7 @@ final class DesktopLoginForm: NSStackView, NSTextFieldDelegate {
         let keychainActions = NSStackView(views: [remember, forget])
         keychainActions.spacing = 10
         fields = NSGridView(views: [
-            [NSTextField(labelWithString: "认证"), method],
+            [NSTextField(labelWithString: localized("认证")), method],
             [usernameLabel, username],
             [passwordLabel, password],
             [NSGridCell.emptyContentView, keychainActions],
@@ -29,10 +29,10 @@ final class DesktopLoginForm: NSStackView, NSTextFieldDelegate {
         orientation = .vertical
         alignment = .leading
         spacing = 8
-        method.addItems(withTitles: ["Mac 账号与密码", "VNC 密码"])
+        method.addItems(withTitles: [localized("Mac 账号与密码"), localized("VNC 密码")])
         method.target = self
         method.action = #selector(changeMethod)
-        username.placeholderString = "远端 Mac 的登录账号"
+        username.placeholderString = localized("远端 Mac 的登录账号")
         username.font = .systemFont(ofSize: 14)
         password.font = .systemFont(ofSize: 14)
         username.delegate = self
@@ -47,7 +47,7 @@ final class DesktopLoginForm: NSStackView, NSTextFieldDelegate {
         remember.target = self
         remember.action = #selector(editRemember)
         remember.isEnabled = false
-        remember.toolTip = "登录成功后保存到本机钥匙串"
+        remember.toolTip = localized("登录成功后保存到本机钥匙串")
         forget.target = self
         forget.action = #selector(forgetLogin)
         forget.isEnabled = false
@@ -86,7 +86,7 @@ final class DesktopLoginForm: NSStackView, NSTextFieldDelegate {
         setStatus("")
         refresh()
         guard let target else { loadTask = nil; return nil }
-        setStatus("勾选后，登录成功时保存到本机钥匙串。")
+        setStatus(localized("勾选后，登录成功时保存到本机钥匙串。"))
         let task = Task { [weak self] in
             if waitBeforeLoading { try? await Task.sleep(for: .milliseconds(200)) }
             guard !Task.isCancelled else { return }
@@ -101,7 +101,7 @@ final class DesktopLoginForm: NSStackView, NSTextFieldDelegate {
                 remember.state = .on
                 refresh()
             } catch {
-                if !Task.isCancelled { self?.setStatus("无法读取钥匙串。\(error.localizedDescription)") }
+                if !Task.isCancelled { self?.setStatus(localized("无法读取钥匙串。%1$@", String(describing: error.localizedDescription))) }
             }
         }
         loadTask = task
@@ -119,11 +119,11 @@ final class DesktopLoginForm: NSStackView, NSTextFieldDelegate {
                 password.stringValue = ""
                 username.stringValue = ""
                 remember.state = .off
-                setStatus("已清除该设备保存的登录资料。")
+                setStatus(localized("已清除该设备保存的登录资料。"))
             } catch {
                 guard let self, self.endpoint == endpoint else { return }
                 forget.isEnabled = true
-                setStatus("无法清除已保存的登录资料。\(error.localizedDescription)")
+                setStatus(localized("无法清除已保存的登录资料。%1$@", String(describing: error.localizedDescription)))
             }
         }
     }
@@ -144,8 +144,8 @@ final class DesktopLoginForm: NSStackView, NSTextFieldDelegate {
     private func refresh() {
         let mac = method.indexOfSelectedItem == 0
         fields.row(at: 1).isHidden = !mac
-        passwordLabel.stringValue = mac ? "密码" : "VNC 密码"
-        password.placeholderString = mac ? "远端 Mac 的登录密码" : "允许无密码的 VNC 服务可留空"
+        passwordLabel.stringValue = mac ? localized("密码") : localized("VNC 密码")
+        password.placeholderString = mac ? localized("远端 Mac 的登录密码") : localized("允许无密码的 VNC 服务可留空")
     }
 
     var initialField: NSTextField { method.indexOfSelectedItem == 0 ? username : password }
@@ -156,7 +156,7 @@ func promptDesktopLogin(in window: NSWindow, title: String, message: String,
                         endpoint: DesktopEndpoint? = nil, username: String = "") async -> DesktopLogin? {
     let form = DesktopLoginForm()
     await form.setEndpoint(endpoint, suggestedUsername: username)?.value
-    let prompt = FleetFormPanel(title: title, explanation: message, form: form, primary: "连接",
+    let prompt = FleetFormPanel(title: title, explanation: message, form: form, primary: localized("连接"),
                                 firstResponder: form.initialField) {
         try form.login.validate()
     }

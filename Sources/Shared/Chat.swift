@@ -11,7 +11,7 @@ final class SessionChat: NSObject {
     init(peer: String, write: @escaping (Data) -> Void) {
         self.write = write
         super.init()
-        window.title = "聊天 · \(peer)"
+        window.title = localized("聊天 · %1$@", String(describing: peer))
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 320, height: 205)
         transcript.isEditable = false
@@ -22,8 +22,8 @@ final class SessionChat: NSObject {
         scroll.borderType = .bezelBorder
         scroll.hasVerticalScroller = true
         scroll.documentView = transcript
-        field.placeholderString = "输入消息"
-        let button = NSButton(title: "发送", target: self, action: #selector(send))
+        field.placeholderString = localized("输入消息")
+        let button = NSButton(title: localized("发送"), target: self, action: #selector(send))
         button.keyEquivalent = "\r"
         let entry = NSStackView(views: [field, button])
         let stack = NSStackView(views: [scroll, entry])
@@ -52,7 +52,7 @@ final class SessionChat: NSObject {
     }
 
     func received(_ text: String) {
-        append("对方", text)
+        append(localized("对方"), text)
         if !window.isVisible { show() }
     }
 
@@ -73,13 +73,13 @@ final class SessionChat: NSObject {
         data.put(UInt32(bytes.count))
         data.append(bytes)
         write(data)
-        append("我", text)
+        append(localized("我"), text)
         field.stringValue = ""
     }
 
     private func append(_ name: String, _ text: String) {
         let display = String(text.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) || $0 == "\n" })
-        transcript.string = String((transcript.string + "\(name) · \(display)\n").suffix(64_000))
+        transcript.string = String((transcript.string + localized("%1$@ · %2$@\n", String(describing: name), String(describing: display))).suffix(64_000))
         transcript.scrollRangeToVisible(NSRange(location: transcript.string.utf16.count, length: 0))
     }
 }

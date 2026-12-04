@@ -124,7 +124,7 @@ final class FleetFormPanel: NSObject {
             field.preferredMaxLayoutWidth = width
             field.widthAnchor.constraint(equalToConstant: width).isActive = true
         }
-        let cancel = FleetButton("取消", kind: .secondary, symbol: nil, target: self, action: #selector(cancelForm))
+        let cancel = FleetButton(localized("取消"), kind: .secondary, symbol: nil, target: self, action: #selector(cancelForm))
         cancel.keyEquivalent = "\u{1b}"
         let confirm = FleetButton(primary, kind: .primary, symbol: nil, target: self, action: #selector(confirmForm))
         confirm.keyEquivalent = "\r"

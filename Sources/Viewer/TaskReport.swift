@@ -26,8 +26,15 @@ enum TaskReport {
         output.split(whereSeparator: \.isNewline).compactMap { line in
             let parts = line.components(separatedBy: " · ")
             guard parts.count == 2, parts[0].hasPrefix("VNC") || parts[0].hasPrefix("SSH") else { return nil }
-            let reachable = parts[1].hasPrefix("可达")
-            return TaskReportRow(title: parts[0], value: reachable ? parts[1] : "不可达",
+            let result = parts[1]
+            let reachable = result.hasPrefix("可达") || result.hasPrefix("Reachable")
+            let value: String
+            if reachable, let start = result.firstIndex(where: { $0 == "(" || $0 == "（" }) {
+                value = localized("可达（%1$@ ms）", String(result[result.index(after: start)...].prefix(while: { !$0.isWhitespace })))
+            } else {
+                value = localized(reachable ? "可达" : "不可达")
+            }
+            return TaskReportRow(title: parts[0], value: value,
                                  detail: reachable ? nil : parts[1], symbol: "network", succeeded: reachable)
         }
     }
@@ -38,14 +45,14 @@ enum TaskReport {
         let software = types["SPSoftwareDataType"]?.first ?? [:]
         let graphics = types["SPDisplaysDataType"]?.compactMap { $0["sppci_model"] as? String ?? $0["_name"] as? String }
         let fields: [(String, String?, String)] = [
-            ("机型", hardware["machine_name"] as? String ?? oldField("Model Name", in: output), "desktopcomputer"),
-            ("型号标识", hardware["machine_model"] as? String ?? oldField("Model Identifier", in: output), "tag"),
-            ("芯片", hardware["chip_type"] as? String ?? hardware["cpu_type"] as? String
+            (localized("机型"), hardware["machine_name"] as? String ?? oldField("Model Name", in: output), "desktopcomputer"),
+            (localized("型号标识"), hardware["machine_model"] as? String ?? oldField("Model Identifier", in: output), "tag"),
+            (localized("芯片"), hardware["chip_type"] as? String ?? hardware["cpu_type"] as? String
                 ?? oldField("Chip", in: output) ?? oldField("Processor Name", in: output), "cpu"),
-            ("内存", hardware["physical_memory"] as? String ?? oldField("Memory", in: output), "memorychip"),
+            (localized("内存"), hardware["physical_memory"] as? String ?? oldField("Memory", in: output), "memorychip"),
             ("macOS", software["os_version"] as? String ?? oldField("ProductVersion", in: output), "apple.logo"),
-            ("系统构建", oldField("BuildVersion", in: output), "tag"),
-            ("图形处理器", graphics?.joined(separator: "、") ?? oldField("Chipset Model", in: output), "display")
+            (localized("系统构建"), oldField("BuildVersion", in: output), "tag"),
+            (localized("图形处理器"), graphics?.joined(separator: localized("、")) ?? oldField("Chipset Model", in: output), "display")
         ]
         return fields.compactMap { label, value, symbol in
             guard let value, !value.isEmpty else { return nil }
@@ -67,14 +74,14 @@ enum TaskReport {
             let filesystem = parts[..<(percentIndex - 3)].joined(separator: " ")
             guard filesystem.hasPrefix("/dev/") || mount.hasPrefix("/Volumes/"),
                   !mount.hasPrefix("/System/Volumes/") || mount == "/System/Volumes/Data" else { return nil }
-            let title = mount == "/System/Volumes/Data" ? "数据卷" : mount == "/" ? "启动卷" : mount
+            let title = mount == "/System/Volumes/Data" ? localized("数据卷") : mount == "/" ? localized("启动卷") : mount
             func capacity(_ index: Int) -> String {
                 let text = String(parts[index])
                 guard kilobytes, let blocks = Int64(text), blocks >= 0, blocks <= Int64.max / 1024 else { return text }
                 return ByteCountFormatter.string(fromByteCount: blocks * 1024, countStyle: .file)
             }
-            return TaskReportRow(title: title, value: "\(parts[percentIndex]) 已用",
-                                 detail: "\(capacity(percentIndex - 2)) 已用 · \(capacity(percentIndex - 1)) 可用",
+            return TaskReportRow(title: title, value: localized("%1$@ 已用", String(describing: parts[percentIndex])),
+                                 detail: localized("%1$@ 已用 · %2$@ 可用", String(describing: capacity(percentIndex - 2)), String(describing: capacity(percentIndex - 1))),
                                  symbol: "internaldrive", usage: min(percent / 100, 1))
         }
     }

@@ -20,12 +20,12 @@ struct WindowVideoFrame {
     }
 
     init(payload: Data) throws {
-        guard payload.count > 4 else { throw RemoteError("远端视频帧不完整。") }
+        guard payload.count > 4 else { throw RemoteError(localized("远端视频帧不完整。")) }
         let spsSize = Int(payload.number(0, as: UInt16.self))
         let ppsSize = Int(payload.number(2, as: UInt16.self))
         let sampleStart = 4 + spsSize + ppsSize
         guard (spsSize == 0) == (ppsSize == 0), sampleStart < payload.count else {
-            throw RemoteError("远端 H.264 参数无效。")
+            throw RemoteError(localized("远端 H.264 参数无效。"))
         }
         if spsSize > 0 {
             parameters = H264Parameters(sps: payload.subdata(in: 4..<(4 + spsSize)),
@@ -41,7 +41,7 @@ struct WindowVideoFrame {
         let pps = parameters?.pps ?? Data()
         let length = 4 + sps.count + pps.count + sample.count
         guard length <= Self.maxPayload, sps.count <= UInt16.max, pps.count <= UInt16.max else {
-            throw RemoteError("H.264 帧超出允许的传输大小。")
+            throw RemoteError(localized("H.264 帧超出允许的传输大小。"))
         }
         var data = Data([windowVideoMessage, 1])
         data.reserveCapacity(length + 6)
@@ -80,7 +80,7 @@ struct WindowVideoSettings: Codable, Equatable {
 
     func validate() throws {
         if let bitrateKbps, !Self.bitrateRange.contains(bitrateKbps) {
-            throw RemoteError("目标码率请输入 300–20000 kbps。")
+            throw RemoteError(localized("目标码率请输入 300–20000 kbps。"))
         }
     }
 }

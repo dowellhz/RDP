@@ -62,7 +62,7 @@ final class RFBInflator {
     }
 }
 
-private var invalidCompression: RemoteError { RemoteError("远端发送了无效的 VNC 压缩数据。") }
+private var invalidCompression: RemoteError { RemoteError(localized("远端发送了无效的 VNC 压缩数据。")) }
 
 struct ZRLETiles {
     private let bytes: Data

@@ -14,7 +14,7 @@ func openSystemScreenSharing(_ endpoint: DesktopEndpoint) async throws {
     let workspace = NSWorkspace.shared
     guard let url = address.url,
           let app = workspace.urlForApplication(withBundleIdentifier: "com.apple.ScreenSharing") else {
-        throw RemoteError("系统屏幕共享无法打开该地址。")
+        throw RemoteError(localized("系统屏幕共享无法打开该地址。"))
     }
     _ = try await workspace.open([url], withApplicationAt: app, configuration: .init())
 }
@@ -23,13 +23,13 @@ func openSystemScreenSharing(_ endpoint: DesktopEndpoint) async throws {
 final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private let connectionWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 490, height: 510),
                                             styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-    private let mode = NSSegmentedControl(labels: ["完整桌面", "单窗口"], trackingMode: .selectOne, target: nil, action: nil)
+    private let mode = NSSegmentedControl(labels: [localized("完整桌面"), localized("单窗口")], trackingMode: .selectOne, target: nil, action: nil)
     private let address = NSTextField(string: "")
     private let port = NSTextField(string: "5900")
     private let secret = NSSecureTextField(string: "")
     private let desktopLogin = DesktopLoginForm()
     private let status = NSTextField(wrappingLabelWithString: "")
-    private let action = FleetButton("连接桌面", kind: .primary, symbol: nil, target: nil, action: #selector(connect))
+    private let action = FleetButton(localized("连接桌面"), kind: .primary, symbol: nil, target: nil, action: #selector(connect))
     private var pairingRow: NSStackView!
     private var listing: (host: String, wire: Wire)?
     private var pendingSSHWindows = Set<String>()
@@ -56,16 +56,16 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenu()
-        connectionWindow.title = "快速连接"
+        connectionWindow.title = localized("快速连接")
         connectionWindow.backgroundColor = .fleetBackground
         connectionWindow.isReleasedWhenClosed = false
 
-        let heading = NSTextField(labelWithString: "远程 Mac")
+        let heading = NSTextField(labelWithString: localized("远程 Mac"))
         heading.font = .systemFont(ofSize: 28, weight: .semibold)
         mode.selectedSegment = 0
         mode.target = self
         mode.action = #selector(changeMode)
-        address.placeholderString = "例如 mac-mini.local"
+        address.placeholderString = localized("例如 mac-mini.local")
         address.delegate = self
         port.delegate = self
         secret.delegate = self
@@ -74,8 +74,8 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         status.font = .systemFont(ofSize: 12)
 
         let fields = NSGridView(views: [
-            [NSTextField(labelWithString: "地址"), address],
-            [NSTextField(labelWithString: "端口"), port]
+            [NSTextField(labelWithString: localized("地址")), address],
+            [NSTextField(labelWithString: localized("端口")), port]
         ])
         fields.columnSpacing = 14
         fields.rowSpacing = 10
@@ -86,7 +86,7 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         action.target = self
         action.action = #selector(connect)
         action.keyEquivalent = "\r"
-        pairingRow = NSStackView(views: [NSTextField(labelWithString: "配对码"), secret])
+        pairingRow = NSStackView(views: [NSTextField(labelWithString: localized("配对码")), secret])
         pairingRow.spacing = 14
         secret.widthAnchor.constraint(equalToConstant: 280).isActive = true
         let stack = NSStackView(views: [heading, mode, fields, desktopLogin, pairingRow, status, action])
@@ -113,26 +113,26 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         let menu = NSMenu()
         let app = NSMenuItem()
         app.submenu = NSMenu()
-        app.submenu?.addItem(withTitle: "退出 Remote Window", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        app.submenu?.addItem(withTitle: localized("退出 Remote Window"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(app)
         let file = NSMenuItem()
-        file.submenu = NSMenu(title: "文件")
-        let new = file.submenu!.addItem(withTitle: "快速连接", action: #selector(showConnection), keyEquivalent: "n")
+        file.submenu = NSMenu(title: localized("文件"))
+        let new = file.submenu!.addItem(withTitle: localized("快速连接"), action: #selector(showConnection), keyEquivalent: "n")
         new.target = self
-        let devices = file.submenu!.addItem(withTitle: "设备与任务", action: #selector(showFleet), keyEquivalent: "1")
+        let devices = file.submenu!.addItem(withTitle: localized("设备与任务"), action: #selector(showFleet), keyEquivalent: "1")
         devices.target = self
-        file.submenu?.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        file.submenu?.addItem(withTitle: localized("关闭窗口"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         menu.addItem(file)
         let edit = NSMenuItem()
-        edit.submenu = NSMenu(title: "编辑")
-        edit.submenu?.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.submenu?.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.submenu?.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.submenu?.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.submenu = NSMenu(title: localized("编辑"))
+        edit.submenu?.addItem(withTitle: localized("剪切"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.submenu?.addItem(withTitle: localized("拷贝"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.submenu?.addItem(withTitle: localized("粘贴"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.submenu?.addItem(withTitle: localized("全选"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         menu.addItem(edit)
         let view = NSMenuItem()
-        view.submenu = NSMenu(title: "显示")
-        let fullScreen = view.submenu!.addItem(withTitle: "切换全屏", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        view.submenu = NSMenu(title: localized("显示"))
+        let fullScreen = view.submenu!.addItem(withTitle: localized("切换全屏"), action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
         fullScreen.keyEquivalentModifierMask = [.control, .command]
         menu.addItem(view)
         NSApp.mainMenu = menu
@@ -220,16 +220,16 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private func renderMode() {
         desktopLogin.isHidden = editingWindowMode
         pairingRow.isHidden = !editingWindowMode
-        action.setFleetTitle(editingWindowMode ? "选择远端窗口…" : "连接桌面")
+        action.setFleetTitle(editingWindowMode ? localized("选择远端窗口…") : localized("连接桌面"))
         action.isEnabled = true
-        status.stringValue = editingWindowMode ? "通过 SSH 端口转发连接远端辅助程序，输入它显示的配对码。" :
-            "在远端 Mac 开启屏幕共享，并允许要登录的账号访问。"
+        status.stringValue = editingWindowMode ? localized("通过 SSH 端口转发连接远端辅助程序，输入它显示的配对码。") :
+            localized("在远端 Mac 开启屏幕共享，并允许要登录的账号访问。")
     }
 
     private func endpoint() -> (String, UInt16)? {
         let host = address.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty, let number = UInt16(port.stringValue.trimmingCharacters(in: .whitespaces)), number > 0 else {
-            status.stringValue = "请输入有效的主机地址和端口（1–65535）。"
+            status.stringValue = localized("请输入有效的主机地址和端口（1–65535）。")
             return nil
         }
         return (host, number)
@@ -240,7 +240,7 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         if editingWindowMode {
             let token = secret.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !token.isEmpty else {
-                status.stringValue = "请输入远端辅助程序显示的配对码。"
+                status.stringValue = localized("请输入远端辅助程序显示的配对码。")
                 return
             }
             list(host, port, token)
@@ -261,7 +261,7 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         let wire = Wire(host: host, port: port)
         listing = (remoteDeviceKey(host), wire)
         action.isEnabled = false
-        status.stringValue = "正在获取窗口列表…"
+        status.stringValue = localized("正在获取窗口列表…")
         Task {
             do {
                 let list = try await fetchWindowList(over: wire, token: token, timeoutSeconds: 10)
@@ -277,7 +277,7 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                 guard listing?.wire === wire else { return }
                 listing = nil
                 action.isEnabled = true
-                status.stringValue = "获取窗口失败。\(error.localizedDescription)"
+                status.stringValue = localized("获取窗口失败。%1$@", String(describing: error.localizedDescription))
             }
         }
     }
@@ -318,7 +318,7 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                 }
             } catch {
                 let dialog = NSAlert()
-                dialog.messageText = "无法获取远端窗口"
+                dialog.messageText = localized("无法获取远端窗口")
                 dialog.informativeText = error.localizedDescription
                 dialog.runModal()
             }
@@ -346,7 +346,7 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         try await wire.sendJSON(HostRequest(token: token))
         try await readHostStatus(wire)
         let list = try JSONDecoder().decode(WindowList.self, from: await wire.readMessage())
-        guard !list.windows.isEmpty else { throw RemoteError("远端没有可共享的应用窗口。") }
+        guard !list.windows.isEmpty else { throw RemoteError(localized("远端没有可共享的应用窗口。")) }
         return list
     }
 
@@ -362,11 +362,11 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         accessory.alignment = .leading
         accessory.spacing = 12
         var selection: (RemoteWindow, WindowVideoSettings)?
-        let dialog = FleetFormPanel(title: "选择远端窗口",
-            explanation: list.control ? label : "\(label) 尚未授予辅助功能权限。当前可以查看画面。",
-            form: accessory, primary: "打开", firstResponder: choices) {
+        let dialog = FleetFormPanel(title: localized("选择远端窗口"),
+            explanation: list.control ? label : localized("%1$@ 尚未授予辅助功能权限。当前可以查看画面。", String(describing: label)),
+            form: accessory, primary: localized("打开"), firstResponder: choices) {
             let index = choices.indexOfSelectedItem
-            guard list.windows.indices.contains(index) else { throw RemoteError("请选择一个远端窗口。") }
+            guard list.windows.indices.contains(index) else { throw RemoteError(localized("请选择一个远端窗口。")) }
             let video = try supportsVideoSettings ? videoForm.settings() : WindowVideoSettings()
             selection = (list.windows[index], video)
         }
@@ -389,7 +389,7 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
 
 private struct WindowHostRejection: LocalizedError {
     let message: String
-    var errorDescription: String? { message }
+    var errorDescription: String? { localized(message) }
 }
 
 private func readHostStatus(_ wire: any RFBTransport) async throws {
@@ -582,22 +582,22 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         window.contentView = display
         let accessory = NSTitlebarAccessoryViewController()
         accessory.layoutAttribute = .right
-        let control = toolbarButton("控制／仅观察", symbol: "cursorarrow", action: #selector(switchControl))
+        let control = toolbarButton(localized("控制／仅观察"), symbol: "cursorarrow", action: #selector(switchControl))
         controlButton = control
-        let send = toolbarButton("发送剪贴板", symbol: "square.and.arrow.up", action: #selector(sendClipboard))
+        let send = toolbarButton(localized("发送剪贴板"), symbol: "square.and.arrow.up", action: #selector(sendClipboard))
         sendClipboardButton = send
-        let receive = toolbarButton("取回剪贴板", symbol: "square.and.arrow.down", action: #selector(receiveClipboard))
+        let receive = toolbarButton(localized("取回剪贴板"), symbol: "square.and.arrow.down", action: #selector(receiveClipboard))
         receiveClipboardButton = receive
-        let fullscreen = toolbarButton("全屏", symbol: "viewfinder", action: #selector(toggleFullscreen))
+        let fullscreen = toolbarButton(localized("全屏"), symbol: "viewfinder", action: #selector(toggleFullscreen))
         fullscreenButton = fullscreen
         let toolbar = NSStackView(views: [control])
         if target == nil {
-            let resolution = toolbarButton("动态分辨率", symbol: "arrow.up.left.and.arrow.down.right", action: #selector(toggleResolution))
-            let modes = toolbarButton("连接模式", symbol: "speedometer", action: #selector(showConnectionModes(_:)))
-            let apps = toolbarButton("远端应用列表", symbol: "square.grid.2x2", action: #selector(showRemoteApps))
-            let mission = toolbarButton("远端调度中心", symbol: "rectangle.3.group", action: #selector(showMissionControl))
-            let desktop = toolbarButton("显示远端桌面", symbol: "macwindow", action: #selector(showRemoteDesktop))
-            let info = toolbarButton("连接详情", symbol: "info.circle", action: #selector(showConnectionInfo(_:)))
+            let resolution = toolbarButton(localized("动态分辨率"), symbol: "arrow.up.left.and.arrow.down.right", action: #selector(toggleResolution))
+            let modes = toolbarButton(localized("连接模式"), symbol: "speedometer", action: #selector(showConnectionModes(_:)))
+            let apps = toolbarButton(localized("远端应用列表"), symbol: "square.grid.2x2", action: #selector(showRemoteApps))
+            let mission = toolbarButton(localized("远端调度中心"), symbol: "rectangle.3.group", action: #selector(showMissionControl))
+            let desktop = toolbarButton(localized("显示远端桌面"), symbol: "macwindow", action: #selector(showRemoteDesktop))
+            let info = toolbarButton(localized("连接详情"), symbol: "info.circle", action: #selector(showConnectionInfo(_:)))
             resolutionButton = resolution
             modeButton = modes
             shortcutButtons = [apps, mission, desktop]
@@ -609,12 +609,12 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         toolbar.addArrangedSubview(send)
         toolbar.addArrangedSubview(receive)
         if target != nil {
-            let chat = toolbarButton("聊天", symbol: "bubble.left.and.bubble.right", action: #selector(openChat))
+            let chat = toolbarButton(localized("聊天"), symbol: "bubble.left.and.bubble.right", action: #selector(openChat))
             chatButton = chat
             toolbar.addArrangedSubview(chat)
-            toolbar.addArrangedSubview(toolbarButton("输入法", symbol: "keyboard", action: #selector(showInputMethod(_:))))
+            toolbar.addArrangedSubview(toolbarButton(localized("输入法"), symbol: "keyboard", action: #selector(showInputMethod(_:))))
         }
-        toolbar.addArrangedSubview(toolbarButton("本地缩放", symbol: "plus.magnifyingglass", action: #selector(showZoomMenu(_:))))
+        toolbar.addArrangedSubview(toolbarButton(localized("本地缩放"), symbol: "plus.magnifyingglass", action: #selector(showZoomMenu(_:))))
         toolbar.addArrangedSubview(fullscreen)
         toolbar.alignment = .centerY
         toolbar.spacing = 3
@@ -701,10 +701,10 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
             item.state = textDisplay.usesLocalInput && context?.selectedKeyboardInputSource == source ? .on : .off
         }
         if menu.numberOfItems > 0 { menu.addItem(.separator()) }
-        let local = menu.addItem(withTitle: "使用本机输入法", action: #selector(selectInputMethod(_:)), keyEquivalent: "")
+        let local = menu.addItem(withTitle: localized("使用本机输入法"), action: #selector(selectInputMethod(_:)), keyEquivalent: "")
         local.target = self
         local.state = textDisplay.usesLocalInput ? .on : .off
-        let raw = menu.addItem(withTitle: "直接发送按键", action: #selector(selectInputMethod(_:)), keyEquivalent: "")
+        let raw = menu.addItem(withTitle: localized("直接发送按键"), action: #selector(selectInputMethod(_:)), keyEquivalent: "")
         raw.target = self
         raw.tag = 1
         raw.state = textDisplay.usesLocalInput ? .off : .on
@@ -727,7 +727,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
             item.target = self
             item.tag = zoom.rawValue
             item.state = zoom == display.zoom ? .on : .off
-            if zoom != .fit { item.toolTip = "按住 Option 拖动画面，可查看超出窗口的区域" }
+            if zoom != .fit { item.toolTip = localized("按住 Option 拖动画面，可查看超出窗口的区域") }
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY - 3), in: sender)
     }
@@ -746,43 +746,34 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         guard let statistics else { return }
         infoRefresh?.cancel()
         let first = statistics.sample()
-        showToolbarFeedback("连接详情", connectionInfo(first, sampling: true), from: sender)
+        showToolbarFeedback(localized("连接详情"), connectionInfo(first, sampling: true), from: sender)
         infoRefresh = Task { [weak self, weak sender] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self, let sender, self.statistics === statistics,
                       isShowingFeedback(from: sender) else { return }
-                showToolbarFeedback("连接详情", connectionInfo(statistics.sample()), from: sender)
+                showToolbarFeedback(localized("连接详情"), connectionInfo(statistics.sample()), from: sender)
             }
         }
     }
 
     private func connectionInfo(_ sample: RFBStatistics.Sample, sampling: Bool = false) -> String {
-        let size = display.frameImage.map { "\($0.width) × \($0.height)" } ?? "等待画面"
-        let encodings = sample.encodings.isEmpty ? "等待首帧" : sample.encodings
+        let size = display.frameImage.map { "\($0.width) × \($0.height)" } ?? localized("等待画面")
+        let encodings = sample.encodings.isEmpty ? localized("等待首帧") : sample.encodings
         let processing = sample.processingMilliseconds.map { String(format: "%.1f ms", $0) } ?? "—"
         let bandwidth = sample.bitsPerSecond >= 1_000_000
             ? String(format: "%.2f Mb/s", sample.bitsPerSecond / 1_000_000)
             : String(format: "%.0f kb/s", sample.bitsPerSecond / 1_000)
-        let rates = sampling ? "正在采样…" : """
-            接收流量　\(bandwidth)
-            更新 / 绘制　\(String(format: "%.1f / %.1f 帧/秒", sample.updateRate, sample.drawRate))
-            平均更新处理　\(processing)
-            """
-        let stream = streamingUpdates ? "已启用" : continuousConfirmed ? "已停止，回到逐帧请求"
-            : connectionMode == .lowLatency ? "已请求，尚未收到确认" : "标准模式，未请求"
+        let frameRates = String(format: localized("%.1f / %.1f 帧/秒"), sample.updateRate, sample.drawRate)
+        let rates = sampling ? localized("正在采样…") :
+            localized("接收流量　%1$@\n更新 / 绘制　%2$@\n平均更新处理　%3$@", bandwidth, frameRates, processing)
+        let stream = streamingUpdates ? localized("已启用") : continuousConfirmed ? localized("已停止，回到逐帧请求")
+            : connectionMode == .lowLatency ? localized("已请求，尚未收到确认") : localized("标准模式，未请求")
         let resolution = resizeFailure ?? (desktopLayout?.supportsSingleScreenResize == true
-            ? (dynamicResolution ? "已开启" : "已收到单屏布局") : desktopLayout == nil ? "尚未收到布局" : "当前布局不提供单屏调整")
-        return """
-            画面　\(size)
-            收到的编码　\(encodings)
-            \(rates)
-
-            连续更新　\(stream)
-            动态分辨率　\(resolution)
-            远端光标　\(cursorReceived ? "已收到光标形状" : "已请求，尚未收到形状")
-            剪贴板　基础 VNC 文本
-            """
+            ? (dynamicResolution ? localized("已开启") : localized("已收到单屏布局")) : desktopLayout == nil ? localized("尚未收到布局") : localized("当前布局不提供单屏调整"))
+        let cursor = cursorReceived ? localized("已收到光标形状") : localized("已请求，尚未收到形状")
+        return localized("画面　%1$@\n收到的编码　%2$@\n%3$@\n\n连续更新　%4$@\n动态分辨率　%5$@\n远端光标　%6$@\n剪贴板　基础 VNC 文本",
+                         size, encodings, rates, stream, resolution, cursor)
     }
 
     private func sessionChat() -> SessionChat {
@@ -800,7 +791,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
 
     private func updateFullscreenButton() {
         let fullscreen = window.styleMask.contains(.fullScreen)
-        let title = fullscreen ? "退出全屏" : "全屏"
+        let title = fullscreen ? localized("退出全屏") : localized("全屏")
         fullscreenButton?.setAccessibilityLabel(title)
         fullscreenButton?.toolTip = title
         fullscreenButton?.image = NSImage(systemSymbolName: fullscreen ? "arrow.down.right.and.arrow.up.left" : "viewfinder",
@@ -817,7 +808,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
             item.state = connectionMode == mode ? .on : .off
         }
         menu.addItem(.separator())
-        menu.addItem(withTitle: "HDR · 当前 VNC 不可用", action: nil, keyEquivalent: "").isEnabled = false
+        menu.addItem(withTitle: localized("HDR · 当前 VNC 不可用"), action: nil, keyEquivalent: "").isEnabled = false
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY - 3), in: sender)
     }
 
@@ -838,7 +829,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         streamingUpdates = false
         awaitingFrame = true
         updateInput()
-        setWindowSubtitle("正在重连 · \(mode.title)")
+        setWindowSubtitle(localized("正在重连 · %1$@", String(describing: mode.title)))
         connectionTask?.cancel()
         wire.cancel()
         wire = makeTransport()
@@ -846,10 +837,10 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     }
 
     private func refreshConnectionMode() {
-        let status = streamingUpdates ? "连续更新已启用" : "逐帧请求"
-        modeButton?.toolTip = "连接模式 · \(connectionMode.title) · \(status)"
+        let status = streamingUpdates ? localized("连续更新已启用") : localized("逐帧请求")
+        modeButton?.toolTip = localized("连接模式 · %1$@ · %2$@", String(describing: connectionMode.title), String(describing: status))
         if !awaitingFrame {
-            setWindowSubtitle(connectionMode == .lowLatency ? (streamingUpdates ? "低延迟 · 连续更新" : "低延迟 · 远端使用逐帧请求") : "")
+            setWindowSubtitle(connectionMode == .lowLatency ? (streamingUpdates ? localized("低延迟 · 连续更新") : localized("低延迟 · 远端使用逐帧请求")) : "")
         }
     }
 
@@ -859,23 +850,23 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
             stopDynamicResolution()
             updateInput()
             setWindowSubtitle("")
-            showResolutionFeedback("已关闭。窗口缩放会继续在本地适配画面。")
+            showResolutionFeedback(localized("已关闭。窗口缩放会继续在本地适配画面。"))
         } else if observing {
-            showResolutionFeedback("当前为仅观察模式。启用控制后可调整远端分辨率。")
+            showResolutionFeedback(localized("当前为仅观察模式。启用控制后可调整远端分辨率。"))
         } else if desktopLayout?.supportsSingleScreenResize == true {
             dynamicResolution = true
             resizeFailure = nil
             updateInput()
             setWindowSubtitle("")
-            showResolutionFeedback("已开启。拖动窗口边缘时，会请求远端调整分辨率。")
+            showResolutionFeedback(localized("已开启。拖动窗口边缘时，会请求远端调整分辨率。"))
             scheduleDesktopResize()
         } else {
-            showResolutionFeedback("远端未提供分辨率调整。拖动窗口边缘仍可在本地缩放画面。")
+            showResolutionFeedback(localized("远端未提供分辨率调整。拖动窗口边缘仍可在本地缩放画面。"))
         }
     }
 
     private func showResolutionFeedback(_ text: String) {
-        showToolbarFeedback("动态分辨率", text, from: resolutionButton)
+        showToolbarFeedback(localized("动态分辨率"), text, from: resolutionButton)
     }
 
     private func showToolbarFeedback(_ title: String, _ text: String, from button: NSButton?, offerVisiblePairing: Bool = false) {
@@ -902,7 +893,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         message.textColor = .secondaryLabelColor
         message.widthAnchor.constraint(equalToConstant: 215).isActive = true
         message.preferredMaxLayoutWidth = 215
-        let pairing = FleetButton("从画面复制配对码", kind: .secondary, symbol: "doc.on.doc",
+        let pairing = FleetButton(localized("从画面复制配对码"), kind: .secondary, symbol: "doc.on.doc",
                                  target: self, action: #selector(copyVisiblePairingCode))
         pairing.isHidden = true
         let content = NSStackView(views: [heading, message, pairing])
@@ -928,7 +919,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         updateInput()
         setWindowSubtitle(message)
         if isShowingFeedback(from: resolutionButton) || (window.isKeyWindow && toolbarFeedback?.popover.isShown != true) {
-            showResolutionFeedback(message + "。已关闭动态分辨率，可继续在本地缩放画面。")
+            showResolutionFeedback(message + localized("。已关闭动态分辨率，可继续在本地缩放画面。"))
         }
     }
 
@@ -936,19 +927,19 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         guard !closed else { return }
         if layout.reason == 1 && layout.status != 0 {
             if layout.status != 4 && requestedSize != nil {
-                reportResolutionFailure("远端拒绝调整分辨率")
+                reportResolutionFailure(localized("远端拒绝调整分辨率"))
             }
             return
         }
         desktopLayout = layout
         guard layout.supportsSingleScreenResize else {
-            if dynamicResolution { reportResolutionFailure("远端已停止提供分辨率调整") }
+            if dynamicResolution { reportResolutionFailure(localized("远端已停止提供分辨率调整")) }
             return
         }
         let size = CGSize(width: Int(layout.width), height: Int(layout.height))
         if layout.reason == 1 || requestedSize == size {
             if dynamicResolution && requestedSize != nil && isShowingFeedback(from: resolutionButton) {
-                showResolutionFeedback("已开启。远端分辨率已设为 \(layout.width) × \(layout.height)。")
+                showResolutionFeedback(localized("已开启。远端分辨率已设为 %1$@ × %2$@。", String(describing: layout.width), String(describing: layout.height)))
             }
             resizeTimeout?.cancel()
             requestedSize = nil
@@ -980,7 +971,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         resizeTimeout = Task { [weak self] in
             try? await Task.sleep(for: .seconds(6))
             guard let self, !Task.isCancelled else { return }
-            reportResolutionFailure("远端未确认分辨率")
+            reportResolutionFailure(localized("远端未确认分辨率"))
         }
     }
 
@@ -1041,40 +1032,40 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     }
 
     @objc private func sendClipboard() {
-        let title = "发送剪贴板"
+        let title = localized("发送剪贴板")
         guard !observing else {
-            showToolbarFeedback(title, "请先启用控制，再向远端发送文字。", from: sendClipboardButton)
+            showToolbarFeedback(title, localized("请先启用控制，再向远端发送文字。"), from: sendClipboardButton)
             return
         }
         guard target == nil || windowClipboard else {
-            showToolbarFeedback(title, "远端未提供剪贴板共享。", from: sendClipboardButton)
+            showToolbarFeedback(title, localized("远端未提供剪贴板共享。"), from: sendClipboardButton)
             return
         }
         guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
-            showToolbarFeedback(title, "本机剪贴板里没有文字。先复制一段文字再试。", from: sendClipboardButton)
+            showToolbarFeedback(title, localized("本机剪贴板里没有文字。先复制一段文字再试。"), from: sendClipboardButton)
             return
         }
         let utf8 = target != nil
         guard let bytes = text.data(using: utf8 ? .utf8 : .isoLatin1) else {
-            showToolbarFeedback(title, "当前 VNC 连接只支持 Latin-1 文本，无法发送中文等字符。", from: sendClipboardButton)
+            showToolbarFeedback(title, localized("当前 VNC 连接只支持 Latin-1 文本，无法发送中文等字符。"), from: sendClipboardButton)
             return
         }
         guard bytes.count <= 1_048_576 else {
-            showToolbarFeedback(title, "文字超过 1 MB，请复制较短的内容再试。", from: sendClipboardButton)
+            showToolbarFeedback(title, localized("文字超过 1 MB，请复制较短的内容再试。"), from: sendClipboardButton)
             return
         }
         var message = utf8 ? Data([windowClipboardMessage, 1]) : Data([6, 0, 0, 0])
         message.put(UInt32(bytes.count))
         message.append(bytes)
-        showToolbarFeedback(title, "正在发送本机剪贴板文字…", from: sendClipboardButton)
+        showToolbarFeedback(title, localized("正在发送本机剪贴板文字…"), from: sendClipboardButton)
         let id = connectionID
         Task { [weak self, wire, message] in
             let status: String
             do {
                 try await wire.send(message)
-                status = "文字已发出，可以在远端尝试粘贴。"
+                status = localized("文字已发出，可以在远端尝试粘贴。")
             } catch {
-                status = "发送失败。请检查连接后重试。"
+                status = localized("发送失败。请检查连接后重试。")
             }
             guard let self, connectionID == id, !closed, isShowingFeedback(from: sendClipboardButton) else { return }
             showToolbarFeedback(title, status, from: sendClipboardButton)
@@ -1084,10 +1075,10 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     @objc private func receiveClipboard() {
         if target != nil {
             guard windowClipboard else {
-                showToolbarFeedback("取回剪贴板", "远端未提供剪贴板共享。", from: receiveClipboardButton)
+                showToolbarFeedback(localized("取回剪贴板"), localized("远端未提供剪贴板共享。"), from: receiveClipboardButton)
                 return
             }
-            showToolbarFeedback("取回剪贴板", "正在读取远端剪贴板…", from: receiveClipboardButton)
+            showToolbarFeedback(localized("取回剪贴板"), localized("正在读取远端剪贴板…"), from: receiveClipboardButton)
             guard clipboardRequestTimeout == nil else { return }
             wire.sendInput(Data([windowClipboardMessage, 0]))
             clipboardRequestTimeout = Task { [weak self] in
@@ -1095,15 +1086,15 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
                 guard let self, !Task.isCancelled else { return }
                 finishClipboardRequest()
                 if isShowingFeedback(from: receiveClipboardButton) {
-                    showToolbarFeedback("取回剪贴板", "远端尚未回应。可以再试一次。", from: receiveClipboardButton)
+                    showToolbarFeedback(localized("取回剪贴板"), localized("远端尚未回应。可以再试一次。"), from: receiveClipboardButton)
                 }
             }
         } else if let clipboard, !clipboard.isEmpty {
             let copied = copyToLocalClipboard(clipboard)
-            showToolbarFeedback("取回剪贴板", clipboardCopyStatus(copied), from: receiveClipboardButton,
+            showToolbarFeedback(localized("取回剪贴板"), clipboardCopyStatus(copied), from: receiveClipboardButton,
                                 offerVisiblePairing: display.frameImage != nil)
         } else {
-            showToolbarFeedback("取回剪贴板", "尚未收到远端剪贴板。如果 Host 窗口已显示配对码，可以从画面复制。",
+            showToolbarFeedback(localized("取回剪贴板"), localized("尚未收到远端剪贴板。如果 Host 窗口已显示配对码，可以从画面复制。"),
                                 from: receiveClipboardButton, offerVisiblePairing: display.frameImage != nil)
         }
     }
@@ -1111,7 +1102,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     @objc private func copyVisiblePairingCode() {
         guard pairingRecognition == nil, let image = display.frameImage?.image else { return }
         let id = connectionID
-        showToolbarFeedback("取回剪贴板", "正在识别 Host 窗口里的配对码…", from: receiveClipboardButton)
+        showToolbarFeedback(localized("取回剪贴板"), localized("正在识别 Host 窗口里的配对码…"), from: receiveClipboardButton)
         pairingRecognition = Task { [weak self] in
             let recognition = Task.detached(priority: .userInitiated) { try VisiblePairingCode.read(from: image) }
             let result = await recognition.result
@@ -1120,14 +1111,14 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
             let message: String
             switch result {
             case .success(let code?):
-                message = copyToLocalClipboard(code) ? "配对码已复制。可在「打开远端窗口」里粘贴。" : "无法写入本机剪贴板，请重试。"
+                message = copyToLocalClipboard(code) ? localized("配对码已复制。可在「打开远端窗口」里粘贴。") : localized("无法写入本机剪贴板，请重试。")
             case .success(nil):
-                message = "未找到唯一的配对码。请把 Host 窗口完整显示在远端桌面上，再试一次。"
+                message = localized("未找到唯一的配对码。请把 Host 窗口完整显示在远端桌面上，再试一次。")
             case .failure:
-                message = "识别失败。请确认 Host 窗口清晰可见，再试一次。"
+                message = localized("识别失败。请确认 Host 窗口清晰可见，再试一次。")
             }
             if isShowingFeedback(from: receiveClipboardButton) {
-                showToolbarFeedback("取回剪贴板", message, from: receiveClipboardButton, offerVisiblePairing: true)
+                showToolbarFeedback(localized("取回剪贴板"), message, from: receiveClipboardButton, offerVisiblePairing: true)
             }
         }
     }
@@ -1137,8 +1128,8 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         if target != nil {
             let copied = !text.isEmpty && copyToLocalClipboard(text)
             if clipboardRequestTimeout != nil && isShowingFeedback(from: receiveClipboardButton) {
-                let status = text.isEmpty ? "远端没有返回可复制的文字。" : clipboardCopyStatus(copied)
-                showToolbarFeedback("取回剪贴板", status, from: receiveClipboardButton)
+                let status = text.isEmpty ? localized("远端没有返回可复制的文字。") : clipboardCopyStatus(copied)
+                showToolbarFeedback(localized("取回剪贴板"), status, from: receiveClipboardButton)
             }
             finishClipboardRequest()
         }
@@ -1151,7 +1142,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     }
 
     private func clipboardCopyStatus(_ copied: Bool) -> String {
-        copied ? "远端文字已复制到本机，可以直接粘贴。" : "无法写入本机剪贴板，请重试。"
+        copied ? localized("远端文字已复制到本机，可以直接粘贴。") : localized("无法写入本机剪贴板，请重试。")
     }
 
     private func copyToLocalClipboard(_ text: String) -> Bool {
@@ -1161,7 +1152,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
 
     private func updateInput() {
         let ready = inputReady && !awaitingFrame
-        let controlTitle = observing ? "仅观察 · 点击启用控制" : "正在控制 · 点击仅观察"
+        let controlTitle = observing ? localized("仅观察 · 点击启用控制") : localized("正在控制 · 点击仅观察")
         controlButton?.image = NSImage(systemSymbolName: observing ? "eye" : "cursorarrow", accessibilityDescription: nil)
         controlButton?.toolTip = controlTitle
         controlButton?.setAccessibilityLabel(controlTitle)
@@ -1172,7 +1163,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         for button in shortcutButtons { button.isEnabled = ready && !observing }
         resolutionButton?.isEnabled = ready
         modeButton?.isEnabled = ready
-        let resolutionTitle = dynamicResolution ? "动态分辨率已开启" : "动态分辨率"
+        let resolutionTitle = dynamicResolution ? localized("动态分辨率已开启") : localized("动态分辨率")
         resolutionButton?.toolTip = resolutionTitle
         resolutionButton?.setAccessibilityLabel(resolutionTitle)
         resolutionButton?.contentTintColor = dynamicResolution ? .controlAccentColor : .labelColor
@@ -1192,7 +1183,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
             } catch {
                 guard let self, !closed, window.attachedSheet == nil else { return }
                 let alert = NSAlert()
-                alert.messageText = "已连接，但无法保存登录资料"
+                alert.messageText = localized("已连接，但无法保存登录资料")
                 alert.informativeText = error.localizedDescription
                 await alert.beginSheetModal(for: window)
             }
@@ -1244,7 +1235,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         }
         let delay = delays[windowRecoveryAttempt]
         windowRecoveryAttempt += 1
-        setWindowSubtitle("连接中断 · 自动恢复（\(windowRecoveryAttempt)/\(delays.count)）")
+        setWindowSubtitle(localized("连接中断 · 自动恢复（%1$@/%2$@）", String(describing: windowRecoveryAttempt), String(describing: delays.count)))
         windowRecovery = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             guard let self, !closed, !Task.isCancelled else { return }
@@ -1261,23 +1252,23 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
 
     private func showWindowRecoveryFailure(_ error: Error) {
         let alert = NSAlert()
-        alert.messageText = "暂时无法恢复远端窗口"
+        alert.messageText = localized("暂时无法恢复远端窗口")
         alert.informativeText = error.localizedDescription
-        setWindowSubtitle("连接已中断")
+        setWindowSubtitle(localized("连接已中断"))
         if error is WindowHostRejection {
-            alert.addButton(withTitle: "关闭窗口")
+            alert.addButton(withTitle: localized("关闭窗口"))
             alert.beginSheetModal(for: window) { [weak self] _ in self?.window.close() }
             return
         }
         let requiresLogin = error is SSHAuthenticationRequired && renewSSH != nil
-        alert.addButton(withTitle: requiresLogin ? "重新登录 SSH" : "重试")
-        if !requiresLogin, renewSSH != nil { alert.addButton(withTitle: "重新登录 SSH") }
-        alert.addButton(withTitle: "关闭窗口")
+        alert.addButton(withTitle: requiresLogin ? localized("重新登录 SSH") : localized("重试"))
+        if !requiresLogin, renewSSH != nil { alert.addButton(withTitle: localized("重新登录 SSH")) }
+        alert.addButton(withTitle: localized("关闭窗口"))
         alert.beginSheetModal(for: window) { [weak self] response in
             guard let self, !closed else { return }
             if response == .alertFirstButtonReturn, !requiresLogin {
                 windowRecoveryAttempt = 0
-                setWindowSubtitle("正在恢复远端窗口…")
+                setWindowSubtitle(localized("正在恢复远端窗口…"))
                 reconnectWindow()
             } else if let renewSSH, requiresLogin ? response == .alertFirstButtonReturn : response == .alertSecondButtonReturn {
                 windowRecovery = Task { [weak self] in
@@ -1286,7 +1277,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
                     windowRecovery = nil
                     if renewed {
                         windowRecoveryAttempt = 0
-                        setWindowSubtitle("正在恢复远端窗口…")
+                        setWindowSubtitle(localized("正在恢复远端窗口…"))
                         reconnectWindow()
                     } else {
                         showWindowRecoveryFailure(error)
@@ -1308,9 +1299,9 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         chatAvailable = false
         chat?.disconnect()
         let alert = NSAlert()
-        alert.messageText = receivedFrame ? "远程连接已结束" : "无法连接远端"
+        alert.messageText = receivedFrame ? localized("远程连接已结束") : localized("无法连接远端")
         alert.informativeText = error.localizedDescription
-        alert.addButton(withTitle: "关闭窗口")
+        alert.addButton(withTitle: localized("关闭窗口"))
         alert.beginSheetModal(for: window) { [weak self] _ in self?.window.close() }
     }
 

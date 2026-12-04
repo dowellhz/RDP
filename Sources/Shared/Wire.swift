@@ -53,7 +53,7 @@ extension RFBTransport {
 
     func readMessage(limit: Int = 1_048_576) async throws -> Data {
         let size = Int(try await read(4).number(as: UInt32.self))
-        guard size <= limit else { throw RemoteError("收到的消息过大。") }
+        guard size <= limit else { throw RemoteError(localized("收到的消息过大。")) }
         return try await read(size)
     }
 
@@ -125,7 +125,7 @@ final class Wire: SessionTransport, @unchecked Sendable {
                     data, _, _, error in
                     if let error { result.resume(throwing: error) }
                     else if let data, !data.isEmpty { result.resume(returning: data) }
-                    else { result.resume(throwing: RemoteError("连接已关闭。")) }
+                    else { result.resume(throwing: RemoteError(localized("连接已关闭。"))) }
                 }
             }
             received.append(next)

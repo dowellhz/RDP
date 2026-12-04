@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 struct SSHAuthenticationRequired: LocalizedError {
-    var errorDescription: String? { "SSH 登录已失效，请重新登录。" }
+    var errorDescription: String? { localized("SSH 登录已失效，请重新登录。") }
 }
 
 final class SSHTransport: SessionTransport, @unchecked Sendable {
@@ -83,7 +83,7 @@ final class SSHTransport: SessionTransport, @unchecked Sendable {
                             if let guidance = RemoteAdmin.sshFailureExplanation(mac, output: log) {
                                 throw RemoteError(guidance)
                             }
-                            throw RemoteError(log.isEmpty ? "SSH 通道已关闭。请检查远端 SSH 和共享服务。" : log)
+                            throw RemoteError(log.isEmpty ? localized("SSH 通道已关闭。请检查远端 SSH 和共享服务。") : log)
                         }
                         bytes.append(next)
                     }

@@ -45,7 +45,7 @@ final class RFBStatistics: @unchecked Sendable {
             let sample = Sample(bitsPerSecond: Double(receivedBytes - previousBytes) * 8 / seconds,
                                 updateRate: Double(updates) / seconds, drawRate: Double(draws) / seconds,
                                 processingMilliseconds: updates == 0 ? nil : Double(processing) / Double(updates) / 1_000_000,
-                                encodings: encodings.sorted().map { names[$0] ?? String($0) }.joined(separator: "、"))
+                                encodings: encodings.sorted().map { names[$0] ?? String($0) }.joined(separator: localized("、")))
             started = now
             previousBytes = receivedBytes
             updates = 0

@@ -42,13 +42,13 @@ enum SSHHostKeyProbe {
         let details = result.output.split(whereSeparator: \.isNewline)
             .filter { !$0.hasPrefix("debug") }.joined(separator: "\n")
         throw RemoteError(RemoteAdmin.sshFailureExplanation(mac, output: details)
-            ?? (details.isEmpty ? "无法核对远端 SSH 主机密钥。" : details))
+            ?? (details.isEmpty ? localized("无法核对远端 SSH 主机密钥。") : details))
     }
 
     static func save(_ fingerprint: SSHHostFingerprint, for mac: ManagedMac) async throws {
         _ = try await connect(mac, approved: fingerprint)
         guard case .trusted(let saved) = try await check(mac), saved == fingerprint else {
-            throw RemoteError("无法确认这把 SSH 主机密钥已保存。请重新核对远端指纹后再试。")
+            throw RemoteError(localized("无法确认这把 SSH 主机密钥已保存。请重新核对远端指纹后再试。"))
         }
     }
 
@@ -70,7 +70,7 @@ enum SSHHostKeyProbe {
     }
 
     private static func connect(_ mac: ManagedMac, approved: SSHHostFingerprint? = nil) async throws -> RemoteAdmin.CommandResult {
-        guard mac.validSSH else { throw RemoteError("SSH 地址、账号或端口无效。") }
+        guard mac.validSSH else { throw RemoteError(localized("SSH 地址、账号或端口无效。")) }
         var environment = ProcessInfo.processInfo.environment
         environment["LC_ALL"] = "C"
         environment.removeValue(forKey: approvalVariable)
@@ -82,7 +82,7 @@ enum SSHHostKeyProbe {
             "-o", "UpdateHostKeys=no", "-o", "VerifyHostKeyDNS=no", "-o", "FingerprintHash=sha256"
         ]
         if let approved {
-            guard let executable = Bundle.main.executableURL else { throw RemoteError("无法找到 SSH 确认程序。") }
+            guard let executable = Bundle.main.executableURL else { throw RemoteError(localized("无法找到 SSH 确认程序。")) }
             options += ["-o", "BatchMode=no", "-o", "StrictHostKeyChecking=ask"]
             environment["SSH_ASKPASS"] = executable.path
             environment["SSH_ASKPASS_REQUIRE"] = "force"
@@ -111,9 +111,9 @@ final class SSHHostTrust {
             let value = NSTextField(labelWithString: fingerprint.value)
             value.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
             value.isSelectable = true
-            let prompt = FleetFormPanel(title: "首次连接 SSH",
-                explanation: "\(mac.label) · \(mac.host):\(mac.sshPort)\n请在远端核对这把 \(fingerprint.algorithm) 主机密钥的指纹。确认一致后，Remote Window 会保存它并继续连接。",
-                form: value, primary: "信任并保存") {}
+            let prompt = FleetFormPanel(title: localized("首次连接 SSH"),
+                explanation: localized("%1$@ · %2$@:%3$@\n请在远端核对这把 %4$@ 主机密钥的指纹。确认一致后，Remote Window 会保存它并继续连接。", String(describing: mac.label), String(describing: mac.host), String(describing: mac.sshPort), String(describing: fingerprint.algorithm)),
+                form: value, primary: localized("信任并保存")) {}
             guard prompt.runModal() else { return false }
             try await SSHHostKeyProbe.save(fingerprint, for: mac)
             return true

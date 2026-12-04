@@ -37,7 +37,7 @@ final class SSHPasswordConnection: @unchecked Sendable {
     }
 
     func start() async throws {
-        guard let executable = Bundle.main.executableURL else { throw RemoteError("无法打开 SSH 密码输入窗口。") }
+        guard let executable = Bundle.main.executableURL else { throw RemoteError(localized("无法打开 SSH 密码输入窗口。")) }
         var environment = ProcessInfo.processInfo.environment
         environment["LC_ALL"] = "C"
         environment["SSH_ASKPASS"] = executable.path
@@ -58,7 +58,7 @@ final class SSHPasswordConnection: @unchecked Sendable {
         let result = try await RemoteAdmin.process("/usr/bin/ssh", arguments, environment: environment, timeout: 180)
         guard result.code == 0, await isAvailable() else {
             let details = RemoteAdmin.sshFailureExplanation(mac, output: result.output) ?? result.output
-            throw RemoteError("SSH 密码登录未完成。请核对远端 Mac 的登录短名称和密码后再试。\n\n\(details)")
+            throw RemoteError(localized("SSH 密码登录未完成。请核对远端 Mac 的登录短名称和密码后再试。\n\n%1$@", String(describing: details)))
         }
     }
 
@@ -81,16 +81,16 @@ final class SSHPasswordConnection: @unchecked Sendable {
         app.setActivationPolicy(.accessory)
         Task { @MainActor in
             let field = NSSecureTextField()
-            field.placeholderString = "远端 Mac 登录密码"
+            field.placeholderString = localized("远端 Mac 登录密码")
             field.widthAnchor.constraint(equalToConstant: 350).isActive = true
             var password = ""
-            let prompt = FleetFormPanel(title: "SSH 登录",
-                explanation: "\(host) · \(account)\n请输入远端 Mac 的登录密码。",
-                form: field, primary: "登录", firstResponder: field) {
+            let prompt = FleetFormPanel(title: localized("SSH 登录"),
+                explanation: localized("%1$@ · %2$@\n请输入远端 Mac 的登录密码。", String(describing: host), String(describing: account)),
+                form: field, primary: localized("登录"), firstResponder: field) {
                 let text = field.stringValue
-                guard !text.isEmpty else { throw RemoteError("请输入 SSH 密码。") }
+                guard !text.isEmpty else { throw RemoteError(localized("请输入 SSH 密码。")) }
                 guard !text.contains(where: { $0.isNewline || $0 == "\0" }) else {
-                    throw RemoteError("密码不能包含换行或空字符。")
+                    throw RemoteError(localized("密码不能包含换行或空字符。"))
                 }
                 password = text
             }
@@ -129,7 +129,7 @@ final class SSHLoginManager {
                 return $0[methods.upperBound...].prefix { $0 != ")" }.split(separator: ",").contains("password")
             }) else {
                 throw RemoteError(RemoteAdmin.sshFailureExplanation(mac, output: result.output)
-                    ?? (result.output.isEmpty ? "无法完成 SSH 登录。" : result.output))
+                    ?? (result.output.isEmpty ? localized("无法完成 SSH 登录。") : result.output))
             }
             let connection = try SSHPasswordConnection(mac: mac)
             try await connection.start()

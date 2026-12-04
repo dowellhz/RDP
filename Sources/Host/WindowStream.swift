@@ -55,7 +55,7 @@ private func streamUntilResize(_ capture: WindowCapture, bitrateKbps: Int?, to w
     let startup = Task {
         try? await Task.sleep(for: .seconds(4))
         if !Task.isCancelled {
-            output.frames.continuation.finish(throwing: RemoteError("窗口视频未收到首帧。"))
+            output.frames.continuation.finish(throwing: RemoteError(localized("窗口视频未收到首帧。")))
         }
     }
     let geometry = Task {
@@ -82,13 +82,13 @@ private func streamUntilResize(_ capture: WindowCapture, bitrateKbps: Int?, to w
             try Task.checkCancellation()
             guard let buffer = CMSampleBufferGetImageBuffer(frame) else { continue }
             guard CVPixelBufferGetWidth(buffer) == width, CVPixelBufferGetHeight(buffer) == height else {
-                throw RemoteError("窗口采集返回了意外的视频尺寸。")
+                throw RemoteError(localized("窗口采集返回了意外的视频尺寸。"))
             }
             if let packet = try await encoder.encode(buffer, at: CMSampleBufferGetPresentationTimeStamp(frame),
                                                      forceKeyFrame: first) {
                 startup.cancel()
                 if first {
-                    guard packet.parameters != nil else { throw RemoteError("窗口视频未收到关键帧。") }
+                    guard packet.parameters != nil else { throw RemoteError(localized("窗口视频未收到关键帧。")) }
                     capture.input.setFrame(window.frame, title: window.title ?? "", width: width, height: height)
                     first = false
                 }

@@ -7,7 +7,7 @@ final class TaskResultsPanel: NSStackView, NSTableViewDataSource, NSTableViewDel
         let result: TaskResult?
     }
 
-    private let modes = NSSegmentedControl(labels: ["概览", "原始输出"], trackingMode: .selectOne, target: nil, action: nil)
+    private let modes = NSSegmentedControl(labels: [localized("概览"), localized("原始输出")], trackingMode: .selectOne, target: nil, action: nil)
     private let targets = NSPopUpButton()
     private let headline = NSTextField(labelWithString: "")
     private let status = NSTextField(labelWithString: "")
@@ -26,7 +26,7 @@ final class TaskResultsPanel: NSStackView, NSTableViewDataSource, NSTableViewDel
         alignment = .leading
         spacing = 9
 
-        let heading = label("任务结果", size: 14, weight: .semibold)
+        let heading = label(localized("任务结果"), size: 14, weight: .semibold)
         modes.selectedSegment = 0
         modes.target = self
         modes.action = #selector(changeView)
@@ -49,7 +49,7 @@ final class TaskResultsPanel: NSStackView, NSTableViewDataSource, NSTableViewDel
         summary.spacing = 3
         targets.target = self
         targets.action = #selector(changeView)
-        targets.setAccessibilityLabel("查看设备")
+        targets.setAccessibilityLabel(localized("查看设备"))
         targets.widthAnchor.constraint(lessThanOrEqualToConstant: 118).isActive = true
         summary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let bar = NSStackView(views: [summary, NSView(), targets])
@@ -97,7 +97,7 @@ final class TaskResultsPanel: NSStackView, NSTableViewDataSource, NSTableViewDel
                 scroll.bottomAnchor.constraint(equalTo: body.bottomAnchor)
             ])
         }
-        emptyState = fleetEmptyState(symbol: "doc.text", text: "选择一条任务以查看结果", overlaying: body)
+        emptyState = fleetEmptyState(symbol: "doc.text", text: localized("选择一条任务以查看结果"), overlaying: body)
         show(nil)
     }
 
@@ -114,7 +114,7 @@ final class TaskResultsPanel: NSStackView, NSTableViewDataSource, NSTableViewDel
         }
         entries += remaining.map { Entry(name: $0.host, result: $0) }
         targets.removeAllItems()
-        targets.addItem(withTitle: "全部设备")
+        targets.addItem(withTitle: localized("全部设备"))
         for (index, entry) in entries.enumerated() {
             targets.addItem(withTitle: String(index))
             targets.lastItem?.title = entry.name
@@ -146,29 +146,29 @@ final class TaskResultsPanel: NSStackView, NSTableViewDataSource, NSTableViewDel
         let successful = visible.filter { $0.result?.succeeded == true }.count
         let failed = visible.filter { $0.result?.succeeded == false }.count
         let pending = visible.count - successful - failed
-        var totals = ["\(successful) 成功", "\(failed) 失败"]
-        if pending > 0 { totals.append("\(pending) \(job.finished == nil ? "待完成" : "未运行")") }
-        status.stringValue = totals.joined(separator: " · ")
+        var totals = [localized("%1$@ 成功", String(describing: successful)), localized("%1$@ 失败", String(describing: failed))]
+        if pending > 0 { totals.append("\(pending) \(job.finished == nil ? localized("待完成") : localized("未运行"))") }
+        status.stringValue = totals.joined(separator: localized(" · "))
         if showRaw {
-            let title = "\(job.plan.action.title) · \(visible.map(\.name).joined(separator: "、"))"
+            let title = localized("%1$@ · %2$@", String(describing: job.plan.action.title), String(describing: visible.map(\.name).joined(separator: localized("、"))))
             details.string = ([title] + visible.compactMap { entry in
-                entry.result.map { "\n\(entry.name) · \($0.succeeded ? "成功" : "失败")\n\($0.output)" }
+                entry.result.map { localized("\n%1$@ · %2$@\n%3$@", String(describing: entry.name), String(describing: $0.succeeded ? localized("成功") : localized("失败")), String(describing: $0.output)) }
             }).joined(separator: "\n")
             return
         }
 
         rows = visible.flatMap { entry -> [TaskReportRow] in
             guard let result = entry.result else {
-                return [TaskReportRow(title: entry.name, value: job.finished != nil ? "未运行" : "待完成",
+                return [TaskReportRow(title: entry.name, value: job.finished != nil ? localized("未运行") : localized("待完成"),
                                       symbol: "clock", section: true)]
             }
-            let section = TaskReportRow(title: entry.name, value: result.succeeded ? "成功" : "失败",
+            let section = TaskReportRow(title: entry.name, value: result.succeeded ? localized("成功") : localized("失败"),
                                         symbol: result.succeeded ? "checkmark.circle" : "exclamationmark.circle",
                                         succeeded: result.succeeded, section: true)
             let report = TaskReport.rows(for: job.plan.action, output: result.output)
             if !report.isEmpty { return [section] + report }
-            let first = result.output.split(whereSeparator: \.isNewline).first.map(String.init) ?? "无输出"
-            return [section, TaskReportRow(title: first, detail: "可切换到「原始输出」查看详情", symbol: "doc.text")]
+            let first = result.output.split(whereSeparator: \.isNewline).first.map(String.init) ?? localized("无输出")
+            return [section, TaskReportRow(title: first, detail: localized("可切换到「原始输出」查看详情"), symbol: "doc.text")]
         }
         table.reloadData()
     }
@@ -212,7 +212,7 @@ final class TaskResultsPanel: NSStackView, NSTableViewDataSource, NSTableViewDel
             meter.doubleValue = usage
             meter.warningValue = 0.85
             meter.criticalValue = 0.95
-            meter.setAccessibilityLabel("\(item.title)的使用比例")
+            meter.setAccessibilityLabel(localized("%1$@的使用比例", String(describing: item.title)))
             meter.heightAnchor.constraint(equalToConstant: 8).isActive = true
             stack.addArrangedSubview(meter)
             meter.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true

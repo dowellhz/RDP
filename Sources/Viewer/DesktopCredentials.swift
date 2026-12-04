@@ -30,7 +30,7 @@ actor DesktopCredentials {
         let result = SecItemCopyMatching(query as CFDictionary, &value)
         if result == errSecItemNotFound { return nil }
         try check(result)
-        guard let data = value as? Data else { throw RemoteError("钥匙串返回了无效的登录资料。") }
+        guard let data = value as? Data else { throw RemoteError(localized("钥匙串返回了无效的登录资料。")) }
         let stored = try JSONDecoder().decode(StoredLogin.self, from: data)
         return DesktopLogin(password: stored.password, username: stored.username)
     }
@@ -44,7 +44,7 @@ actor DesktopCredentials {
         let attributes = [kSecValueData as String: data]
         var item = query
         item[kSecValueData as String] = data
-        item[kSecAttrLabel as String] = "Remote Window · \(endpoint.host):\(endpoint.port)"
+        item[kSecAttrLabel as String] = localized("Remote Window · %1$@:%2$@", String(describing: endpoint.host), String(describing: endpoint.port))
         let added = SecItemAdd(item as CFDictionary, nil)
         if added == errSecDuplicateItem {
             try check(SecItemUpdate(query as CFDictionary, attributes as CFDictionary))
@@ -68,7 +68,7 @@ actor DesktopCredentials {
 
     private func check(_ status: OSStatus) throws {
         guard status == errSecSuccess else {
-            let message = SecCopyErrorMessageString(status, nil) as String? ?? "错误 \(status)"
+            let message = SecCopyErrorMessageString(status, nil) as String? ?? localized("错误 %1$@", String(describing: status))
             throw RemoteError(message)
         }
     }

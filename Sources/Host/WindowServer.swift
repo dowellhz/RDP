@@ -79,7 +79,7 @@ final class WindowServer {
                     $0.windowID == windowID &&
                     (request.ownerPID == nil || $0.owningApplication?.processID == request.ownerPID)
                 }) else {
-                    throw RemoteError("所选窗口已离开当前桌面，请重新获取列表。")
+                    throw RemoteError(localized("所选窗口已离开当前桌面，请重新获取列表。"))
                 }
                 target = WindowCapture(target: window, quality: settings.quality)
                 name = windowInfo(window).label
@@ -112,9 +112,9 @@ final class WindowServer {
     private func serveRFB(_ wire: Wire, target: WindowCapture, name: String, first: CapturedWindow,
                           settings: WindowVideoSettings) async throws {
         try await wire.send(rfbVersion)
-        guard try await wire.read(12) == rfbVersion else { throw RemoteError("需要 RFB 3.8。") }
+        guard try await wire.read(12) == rfbVersion else { throw RemoteError(localized("需要 RFB 3.8。")) }
         try await wire.send(Data([1, 1]))
-        guard try await wire.byte() == 1 else { throw RemoteError("远端不支持配对后的 VNC 会话。") }
+        guard try await wire.byte() == 1 else { throw RemoteError(localized("远端不支持配对后的 VNC 会话。")) }
         try await wire.send(Data(repeating: 0, count: 4))
         _ = try await wire.byte()
         var width = first.width
@@ -147,11 +147,11 @@ final class WindowServer {
             switch try await wire.byte() {
             case 0:
                 guard try await wire.read(19).suffix(16) == pixelFormat else {
-                    throw RemoteError("不支持此 VNC 像素格式。")
+                    throw RemoteError(localized("不支持此 VNC 像素格式。"))
                 }
             case 2:
                 let count = Int(try await wire.read(3).number(1, as: UInt16.self))
-                guard count <= 128 else { throw RemoteError("VNC 编码列表过长。") }
+                guard count <= 128 else { throw RemoteError(localized("VNC 编码列表过长。")) }
                 let payload = try await wire.read(count * 4)
                 let encodings = (0..<count).map { payload.number($0 * 4, as: Int32.self) }
                 canJPEG = encodings.contains(7)
@@ -183,14 +183,14 @@ final class WindowServer {
                     }
                     continue
                 }
-                guard canJPEG else { throw RemoteError("需要支持 Tight JPEG 的 VNC 客户端。") }
+                guard canJPEG else { throw RemoteError(localized("需要支持 Tight JPEG 的 VNC 客户端。")) }
                 let wait = 0.13 - Date().timeIntervalSince(lastFrame)
                 if wait > 0 { try await Task.sleep(for: .seconds(wait)) }
                 let capture: CapturedWindow
                 if let frame { capture = frame }
                 else { capture = try await target.nextFrame() }
                 if width != capture.width || height != capture.height {
-                    guard canResize else { throw RemoteError("客户端不支持窗口尺寸变化。") }
+                    guard canResize else { throw RemoteError(localized("客户端不支持窗口尺寸变化。")) }
                     width = capture.width
                     height = capture.height
                     try await wire.send(updateHeader(width: width, height: height, encoding: -223))
@@ -213,7 +213,7 @@ final class WindowServer {
                 target.input.pointer(mask: message.byte(0), x: Int(message.number(1, as: UInt16.self)),
                                      y: Int(message.number(3, as: UInt16.self)))
             case windowVideoMessage where canVideo:
-                guard try await wire.byte() == 0 else { throw RemoteError("无效的视频切换消息。") }
+                guard try await wire.byte() == 0 else { throw RemoteError(localized("无效的视频切换消息。")) }
                 if let task = videoTask {
                     task.cancel()
                     await task.value
@@ -221,10 +221,10 @@ final class WindowServer {
                 }
                 try await wire.send(Data([windowVideoMessage, 0]))
             case windowChatMessage where canChat:
-                guard try await wire.byte() == 1 else { throw RemoteError("无效的聊天消息。") }
+                guard try await wire.byte() == 1 else { throw RemoteError(localized("无效的聊天消息。")) }
                 let text = String(decoding: try await wire.readMessage(limit: 4096), as: UTF8.self)
                 if chat == nil {
-                    chat = SessionChat(peer: "远程客户端") { [weak wire] in wire?.sendInput($0) }
+                    chat = SessionChat(peer: localized("远程客户端")) { [weak wire] in wire?.sendInput($0) }
                 }
                 chat?.received(text)
             case windowClipboardMessage where canClipboard:
@@ -240,15 +240,15 @@ final class WindowServer {
                 case 1:
                     let data = try await wire.readMessage()
                     guard let text = String(data: data, encoding: .utf8) else {
-                        throw RemoteError("剪贴板需要有效的 UTF-8 数据。")
+                        throw RemoteError(localized("剪贴板需要有效的 UTF-8 数据。"))
                     }
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text, forType: .string)
                 default:
-                    throw RemoteError("收到无效的窗口剪贴板操作。")
+                    throw RemoteError(localized("收到无效的窗口剪贴板操作。"))
                 }
             default:
-                throw RemoteError("收到不支持的 VNC 输入消息。")
+                throw RemoteError(localized("收到不支持的 VNC 输入消息。"))
             }
         }
     }

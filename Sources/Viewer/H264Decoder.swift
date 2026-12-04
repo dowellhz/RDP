@@ -17,7 +17,7 @@ final class H264Decoder {
 
     func decode(_ packet: WindowVideoFrame) async throws -> DesktopFrame? {
         if let next = packet.parameters, next != parameters { try configure(next) }
-        guard let session, let format else { throw RemoteError("远端视频缺少 H.264 关键帧。") }
+        guard let session, let format else { throw RemoteError(localized("远端视频缺少 H.264 关键帧。")) }
         let sample = try makeSample(packet.sample, format: format)
         let buffer: CVPixelBuffer? = try await withCheckedThrowingContinuation { reply in
             let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [],
@@ -49,7 +49,7 @@ final class H264Decoder {
         let size = CMVideoFormatDescriptionGetDimensions(format)
         let maxDimension = quality.maxDimension
         guard size.width > 0, size.height > 0, size.width <= maxDimension, size.height <= maxDimension else {
-            throw RemoteError("远端 H.264 视频尺寸超出范围。")
+            throw RemoteError(localized("远端 H.264 视频尺寸超出范围。"))
         }
         var created: VTDecompressionSession?
         let attributes = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA] as CFDictionary
@@ -85,5 +85,5 @@ final class H264Decoder {
 }
 
 private func decoderFailure(_ status: OSStatus) -> RemoteError {
-    RemoteError("无法解码 H.264 窗口画面（\(status)）。")
+    RemoteError(localized("无法解码 H.264 窗口画面（%1$@）。", String(describing: status)))
 }

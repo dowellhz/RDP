@@ -33,10 +33,16 @@ enum AdminAction: String, Codable, CaseIterable {
     case check, inventory, software, usage, storage, network, find, upload, download, install
     case open, quit, createFolder, trash, message, lock, sleep, wake, restart, shutdown, logout
 
-    enum Category: String, CaseIterable {
-        case diagnostics = "诊断与报告"
-        case files = "文件与软件"
-        case system = "远程操作"
+    enum Category: CaseIterable {
+        case diagnostics, files, system
+
+        var title: String {
+            switch self {
+            case .diagnostics: return localized("诊断与报告")
+            case .files: return localized("文件与软件")
+            case .system: return localized("远程操作")
+            }
+        }
     }
 
     var category: Category {
@@ -49,37 +55,37 @@ enum AdminAction: String, Codable, CaseIterable {
 
     var title: String {
         switch self {
-        case .check: return "连接诊断"
-        case .inventory: return "硬件与系统"
-        case .software: return "应用清单"
-        case .usage: return "登录记录"
-        case .storage: return "存储报告"
-        case .network: return "网络配置"
-        case .find: return "Spotlight 文件搜索"
-        case .upload: return "上传文件或文件夹"
-        case .download: return "下载文件或文件夹"
-        case .install: return "安装 PKG"
-        case .open: return "打开应用或文件"
-        case .quit: return "退出应用"
-        case .createFolder: return "创建文件夹"
-        case .trash: return "移到远端废纸篓"
-        case .message: return "在远端显示消息"
-        case .lock: return "锁定屏幕"
-        case .sleep: return "睡眠"
-        case .wake: return "网络唤醒"
-        case .restart: return "重启"
-        case .shutdown: return "关机"
-        case .logout: return "退出当前登录"
+        case .check: return localized("连接诊断")
+        case .inventory: return localized("硬件与系统")
+        case .software: return localized("应用清单")
+        case .usage: return localized("登录记录")
+        case .storage: return localized("存储报告")
+        case .network: return localized("网络配置")
+        case .find: return localized("Spotlight 文件搜索")
+        case .upload: return localized("上传文件或文件夹")
+        case .download: return localized("下载文件或文件夹")
+        case .install: return localized("安装 PKG")
+        case .open: return localized("打开应用或文件")
+        case .quit: return localized("退出应用")
+        case .createFolder: return localized("创建文件夹")
+        case .trash: return localized("移到远端废纸篓")
+        case .message: return localized("在远端显示消息")
+        case .lock: return localized("锁定屏幕")
+        case .sleep: return localized("睡眠")
+        case .wake: return localized("网络唤醒")
+        case .restart: return localized("重启")
+        case .shutdown: return localized("关机")
+        case .logout: return localized("退出当前登录")
         }
     }
 
     var argumentLabel: String? {
         switch self {
-        case .find: return "文件名包含"
-        case .upload: return "远端目标目录的绝对路径"
-        case .download, .createFolder, .open, .trash: return "远端绝对路径"
-        case .quit: return "应用的 Bundle ID，例如 com.apple.TextEdit"
-        case .message: return "消息正文"
+        case .find: return localized("文件名包含")
+        case .upload: return localized("远端目标目录的绝对路径")
+        case .download, .createFolder, .open, .trash: return localized("远端绝对路径")
+        case .quit: return localized("应用的 Bundle ID，例如 com.apple.TextEdit")
+        case .message: return localized("消息正文")
         default: return nil
         }
     }
@@ -96,20 +102,20 @@ struct AdminPlan: Codable {
 
     func validate() throws {
         if [.upload, .download, .open, .createFolder, .trash].contains(action), !argument.hasPrefix("/") {
-            throw RemoteError("请输入以 / 开头的远端绝对路径。")
+            throw RemoteError(localized("请输入以 / 开头的远端绝对路径。"))
         }
-        if action.argumentLabel != nil && argument.isEmpty { throw RemoteError("请填写任务参数。") }
+        if action.argumentLabel != nil && argument.isEmpty { throw RemoteError(localized("请填写任务参数。")) }
         if argument.utf8.count > 4096 || argument.contains(where: { $0.isNewline || $0 == "\0" }) {
-            throw RemoteError("参数过长或含换行。")
+            throw RemoteError(localized("参数过长或含换行。"))
         }
         if action.requiresLocalItem {
             var isDirectory: ObjCBool = false
             guard let localPath, FileManager.default.fileExists(atPath: localPath, isDirectory: &isDirectory) else {
-                throw RemoteError("请选择可访问的本地文件或文件夹。")
+                throw RemoteError(localized("请选择可访问的本地文件或文件夹。"))
             }
-            if action == .download && !isDirectory.boolValue { throw RemoteError("请选择本地下载目录。") }
+            if action == .download && !isDirectory.boolValue { throw RemoteError(localized("请选择本地下载目录。")) }
             if action == .install && (isDirectory.boolValue || URL(fileURLWithPath: localPath).pathExtension.lowercased() != "pkg") {
-                throw RemoteError("请选择 .pkg 安装包。")
+                throw RemoteError(localized("请选择 .pkg 安装包。"))
             }
         }
     }
@@ -154,7 +160,7 @@ enum RemoteAdmin {
             try plan.validate()
             if plan.action == .check { return try await diagnose(mac) }
             if plan.action == .wake { return try wake(mac) }
-            guard mac.validSSH else { throw RemoteError("请先在设备资料中填写有效的 SSH 主机和账号。") }
+            guard mac.validSSH else { throw RemoteError(localized("请先在设备资料中填写有效的 SSH 主机和账号。")) }
 
             let result: CommandResult
             if plan.action == .upload || plan.action == .download || plan.action == .install {
@@ -165,7 +171,7 @@ enum RemoteAdmin {
             let succeeded = result.code == 0
             var output = result.output
             if output.isEmpty {
-                output = succeeded ? "已完成" : "退出状态 \(result.code)"
+                output = succeeded ? localized("已完成") : localized("退出状态 %1$@", String(describing: result.code))
             } else if !succeeded, let guidance = sshFailureExplanation(mac, output: output) {
                 output = guidance
             }
@@ -178,26 +184,26 @@ enum RemoteAdmin {
     static func sshFailureExplanation(_ mac: ManagedMac, output: String) -> String? {
         let lines = output.split(whereSeparator: \.isNewline)
         if lines.contains(where: { $0.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") }) {
-            return "远端 \(mac.label) 的 SSH 主机密钥与本机记录不一致。请先在远端核对主机指纹。\n\n\(output)"
+            return localized("远端 %1$@ 的 SSH 主机密钥与本机记录不一致。请先在远端核对主机指纹。\n\n%2$@", String(describing: mac.label), String(describing: output))
         }
         if lines.contains(where: { $0.hasPrefix("No ") && $0.contains("host key is known for") }) {
             let command = "ssh -o StrictHostKeyChecking=ask -p \(mac.sshPort) -- \(mac.sshUser)@\(mac.host)"
-            return "本机尚未信任 \(mac.label) 的 SSH 主机密钥。请在本机终端运行下面的命令。与远端显示的主机指纹核对一致后，确认信任并重试。\n\n\(command)\n\n\(output)"
+            return localized("本机尚未信任 %1$@ 的 SSH 主机密钥。请在本机终端运行下面的命令。与远端显示的主机指纹核对一致后，确认信任并重试。\n\n%2$@\n\n%3$@", String(describing: mac.label), String(describing: command), String(describing: output))
         }
         let refused = lines.contains {
             $0.hasPrefix("ssh: connect to host ") && $0.hasSuffix("Connection refused")
         }
         guard refused else { return nil }
-        return "远端 \(mac.label) 的 SSH 端口 \(mac.sshPort) 拒绝连接。请在远端开启「系统设置 → 通用 → 共享 → 远程登录」，并核对端口。\n\n\(output)"
+        return localized("远端 %1$@ 的 SSH 端口 %2$@ 拒绝连接。请在远端开启「系统设置 → 通用 → 共享 → 远程登录」，并核对端口。\n\n%3$@", String(describing: mac.label), String(describing: mac.sshPort), String(describing: output))
     }
 
     private static func diagnose(_ mac: ManagedMac) async throws -> TaskResult {
-        guard mac.validHost else { throw RemoteError("主机地址无效。") }
+        guard mac.validHost else { throw RemoteError(localized("主机地址无效。")) }
         async let vnc = probe(host: mac.host, port: mac.vncPort)
         async let ssh = probe(host: mac.host, port: mac.sshPort)
         let (screen, admin) = await (vnc, ssh)
         return TaskResult(deviceID: mac.id, host: mac.label, succeeded: screen.open || admin.open,
-                          output: "VNC \(mac.vncPort) · \(screen.info)\nSSH \(mac.sshPort) · \(admin.info)")
+                          output: localized("VNC %1$@ · %2$@\nSSH %3$@ · %4$@", String(describing: mac.vncPort), String(describing: screen.info), String(describing: mac.sshPort), String(describing: admin.info)))
     }
 
     private static func probe(host: String, port: UInt16) async -> (open: Bool, info: String) {
@@ -209,7 +215,7 @@ enum RemoteAdmin {
             case .ready:
                 let milliseconds = elapsed.duration(to: .now).components
                 let value = milliseconds.seconds * 1000 + milliseconds.attoseconds / 1_000_000_000_000_000
-                stream.continuation.yield((true, "可达（\(value) ms）"))
+                stream.continuation.yield((true, localized("可达（%1$@ ms）", String(describing: value))))
             case .failed(let error):
                 stream.continuation.yield((false, error.localizedDescription))
             default:
@@ -218,7 +224,7 @@ enum RemoteAdmin {
         }
         let timeout = Task {
             try? await Task.sleep(for: .seconds(5))
-            if !Task.isCancelled { stream.continuation.yield((false, "TCP 连接超时")) }
+            if !Task.isCancelled { stream.continuation.yield((false, localized("TCP 连接超时"))) }
         }
         wire.start()
         defer {
@@ -226,25 +232,25 @@ enum RemoteAdmin {
             stream.continuation.finish()
             wire.cancel()
         }
-        return await stream.stream.first(where: { _ in true }) ?? (false, "已取消")
+        return await stream.stream.first(where: { _ in true }) ?? (false, localized("已取消"))
     }
 
     private static func wake(_ mac: ManagedMac) throws -> TaskResult {
         let hex = mac.wakeMAC?.filter { $0 != ":" && $0 != "-" } ?? ""
         guard hex.count == 12, let broadcast = mac.wakeBroadcast else {
-            throw RemoteError("请在设备资料中设置 MAC 地址和 IPv4 广播地址。")
+            throw RemoteError(localized("请在设备资料中设置 MAC 地址和 IPv4 广播地址。"))
         }
         let pairs = Array(hex)
         let address = stride(from: 0, to: 12, by: 2).compactMap { index in
             UInt8(String(pairs[index...(index + 1)]), radix: 16)
         }
-        guard address.count == 6 else { throw RemoteError("唤醒用 MAC 地址无效。") }
+        guard address.count == 6 else { throw RemoteError(localized("唤醒用 MAC 地址无效。")) }
         var endpoint = sockaddr_in()
         endpoint.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         endpoint.sin_family = sa_family_t(AF_INET)
         endpoint.sin_port = in_port_t(9).bigEndian
         guard inet_pton(AF_INET, broadcast, &endpoint.sin_addr) == 1 else {
-            throw RemoteError("唤醒广播 IP 无效。")
+            throw RemoteError(localized("唤醒广播 IP 无效。"))
         }
         let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         guard fd >= 0 else { throw posixFailure() }
@@ -262,7 +268,7 @@ enum RemoteAdmin {
             }
         }
         guard sent == packet.count else { throw posixFailure() }
-        return TaskResult(deviceID: mac.id, host: mac.label, succeeded: true, output: "已发送唤醒包。")
+        return TaskResult(deviceID: mac.id, host: mac.label, succeeded: true, output: localized("已发送唤醒包。"))
     }
 
     private static func posixFailure() -> Error {
@@ -296,7 +302,7 @@ enum RemoteAdmin {
     }
 
     private static func transfer(_ plan: AdminPlan, mac: ManagedMac, login: SSHLogin) async throws -> CommandResult {
-        guard let local = plan.localPath else { throw RemoteError("缺少本地路径。") }
+        guard let local = plan.localPath else { throw RemoteError(localized("缺少本地路径。")) }
         let host = mac.host.contains(":") ? "[\(mac.host)]" : mac.host
         let remote = "\(mac.sshUser)@\(host):"
         let base = login.options + ["-P", String(mac.sshPort), "-r", "--"]
@@ -304,7 +310,7 @@ enum RemoteAdmin {
         case .upload:
             let directory = try await ssh(mac, login: login, command: "/bin/test -d \(shellQuoted(plan.argument))")
             guard directory.code == 0 else {
-                if directory.code == 1 { throw RemoteError("远端目标目录不存在或当前账号无权访问。") }
+                if directory.code == 1 { throw RemoteError(localized("远端目标目录不存在或当前账号无权访问。")) }
                 return directory
             }
             return try await process("/usr/bin/scp", base + [local, remote + plan.argument])
@@ -317,7 +323,7 @@ enum RemoteAdmin {
                 path.append(character)
             }
             let result = try await process("/usr/bin/scp", base + [remote + literal, deviceFolder.path])
-            return CommandResult(code: result.code, output: result.output + "\n本地目录：\(deviceFolder.path)")
+            return CommandResult(code: result.code, output: result.output + localized("\n本地目录：%1$@", String(describing: deviceFolder.path)))
         default:
             let staging = try await ssh(mac, login: login, command: "/usr/bin/mktemp -d /private/tmp/remote-window.XXXXXXXXXX")
             guard staging.code == 0 else { return staging }
@@ -325,7 +331,7 @@ enum RemoteAdmin {
             let suffix = directory.dropFirst("/private/tmp/remote-window.".count)
             guard directory.hasPrefix("/private/tmp/remote-window."), suffix.count == 10,
                   suffix.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
-                throw RemoteError("远端未返回有效的安装暂存目录。")
+                throw RemoteError(localized("远端未返回有效的安装暂存目录。"))
             }
             let package = directory + "/payload.pkg"
             let clean = "/bin/rm -f \(shellQuoted(package)); /bin/rmdir \(shellQuoted(directory))"
@@ -379,7 +385,7 @@ enum RemoteAdmin {
         case .sleep: return "/usr/bin/pmset sleepnow"
         case .restart: return "/usr/bin/sudo -n /sbin/shutdown -r now"
         case .shutdown: return "/usr/bin/sudo -n /sbin/shutdown -h now"
-        default: throw RemoteError("该任务不使用 SSH 命令。")
+        default: throw RemoteError(localized("该任务不使用 SSH 命令。"))
         }
     }
 
@@ -400,7 +406,7 @@ enum RemoteAdmin {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let file = directory.appendingPathComponent("output")
-        guard FileManager.default.createFile(atPath: file.path, contents: nil) else { throw RemoteError("无法建立任务输出文件。") }
+        guard FileManager.default.createFile(atPath: file.path, contents: nil) else { throw RemoteError(localized("无法建立任务输出文件。")) }
         let output = try FileHandle(forUpdating: file)
         defer { try? output.close() }
         let child = Process()
@@ -432,6 +438,6 @@ enum RemoteAdmin {
         let limit = 512_000
         let data = try output.read(upToCount: limit + 1) ?? Data()
         let text = String(decoding: data.prefix(limit), as: UTF8.self)
-        return CommandResult(code: code, output: data.count > limit ? text + "\n（输出已截断）" : text)
+        return CommandResult(code: code, output: data.count > limit ? text + localized("\n（输出已截断）") : text)
     }
 }

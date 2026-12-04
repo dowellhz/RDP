@@ -7,9 +7,9 @@ enum RemoteDisplayZoom: Int, CaseIterable {
 
     var title: String {
         switch self {
-        case .fit: return "适应窗口"
-        case .original: return "原始像素 · 100%"
-        case .enlarged: return "放大 · 200%"
+        case .fit: return localized("适应窗口")
+        case .original: return localized("原始像素 · 100%")
+        case .enlarged: return localized("放大 · 200%")
         }
     }
 }
@@ -118,7 +118,7 @@ class RemoteDisplay: NSView {
                 onFrameDrawn?()
             }
         } else {
-            let text = "正在等待远端画面…" as NSString
+            let text = localized("正在等待远端画面…") as NSString
             let attributes: [NSAttributedString.Key: Any] = [
                 .foregroundColor: NSColor.lightGray, .font: NSFont.systemFont(ofSize: 14)
             ]

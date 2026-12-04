@@ -16,7 +16,7 @@ enum SSHPairingCode {
         let attributes = try manager.attributesOfItem(atPath: directory.path)
         guard attributes[.type] as? FileAttributeType == .typeDirectory,
               (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid() else {
-            throw RemoteError("自动配对目录无效。")
+            throw RemoteError(localized("自动配对目录无效。"))
         }
         try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         try Data(token.utf8).write(to: file, options: .atomic)

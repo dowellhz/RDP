@@ -21,8 +21,8 @@ enum VNCConnectionMode: Int, CaseIterable {
 
     var title: String {
         switch self {
-        case .standard: return "标准"
-        case .lowLatency: return "低延迟"
+        case .standard: return localized("标准")
+        case .lowLatency: return localized("低延迟")
         }
     }
 }
@@ -70,7 +70,7 @@ private struct Framebuffer {
 
     mutating func resize(width: Int, height: Int) throws {
         guard width > 0, height > 0, width * height <= 24_000_000 else {
-            throw RemoteError("远端桌面尺寸超出支持范围。")
+            throw RemoteError(localized("远端桌面尺寸超出支持范围。"))
         }
         self.width = width
         self.height = height
@@ -102,7 +102,7 @@ private struct Framebuffer {
     mutating func copy(x: Int, y: Int, to tile: Tile) throws {
         let source = Tile(x: x, y: y, width: tile.width, height: tile.height)
         guard source.fits(width: width, height: height) else {
-            throw RemoteError("远端发送了无效的拷贝区域。")
+            throw RemoteError(localized("远端发送了无效的拷贝区域。"))
         }
         let rowSize = tile.width * 4
         var bytes = Data(capacity: rowSize * tile.height)
@@ -119,7 +119,7 @@ private struct Framebuffer {
                 bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                 bitmapInfo: [.byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue)],
                 provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else {
-            throw RemoteError("无法绘制远端画面。")
+            throw RemoteError(localized("无法绘制远端画面。"))
         }
         return DesktopFrame(image: image, width: width, height: height)
     }
@@ -226,7 +226,7 @@ final class RFBClient {
                         awaitingJPEG = true
                         try await wire.send(Data([windowVideoMessage, 0]))
                     }
-                default: throw RemoteError("远端发送了无效的窗口视频消息。")
+                default: throw RemoteError(localized("远端发送了无效的窗口视频消息。"))
                 }
             case 2:
                 continue
@@ -240,7 +240,7 @@ final class RFBClient {
                 case 1:
                     let text = String(decoding: try await wire.readMessage(limit: 4096), as: UTF8.self)
                     await chatMessage?(text)
-                default: throw RemoteError("收到无效的聊天消息。")
+                default: throw RemoteError(localized("收到无效的聊天消息。"))
                 }
             case windowClipboardMessage where windowHost:
                 switch try await wire.byte() {
@@ -248,10 +248,10 @@ final class RFBClient {
                 case 1:
                     let text = String(decoding: try await wire.readMessage(), as: UTF8.self)
                     await clipboard?(text)
-                default: throw RemoteError("收到无效的窗口剪贴板消息。")
+                default: throw RemoteError(localized("收到无效的窗口剪贴板消息。"))
                 }
             default:
-                throw RemoteError("远端服务器发送了不支持的 VNC 消息。")
+                throw RemoteError(localized("远端服务器发送了不支持的 VNC 消息。"))
             }
         }
     }
@@ -260,7 +260,7 @@ final class RFBClient {
                            wantsContinuous: Bool, wantsCursor: Bool) async throws -> String {
         let banner = String(decoding: try await wire.read(12), as: UTF8.self)
         guard banner.hasPrefix("RFB 003."), let minor = Int(banner.dropFirst(8).prefix(3)), minor >= 3 else {
-            throw RemoteError("这个端口没有提供可识别的 VNC 服务。")
+            throw RemoteError(localized("这个端口没有提供可识别的 VNC 服务。"))
         }
         let version = minor >= 8 ? 8 : (minor == 7 ? 7 : 3)
         try await wire.send(Data("RFB 003.00\(version)\n".utf8))
@@ -268,8 +268,8 @@ final class RFBClient {
         let password = login.password
         let requestedType: UInt8 = windowHost ? 1 : login.username != nil ? 30 : password.isEmpty ? 1 : 2
         let unsupported = login.username != nil
-            ? RemoteError("远端未提供 Mac 账号认证。请检查「屏幕共享」是否已开启并允许该账号访问。")
-            : RemoteError("远端未提供所选的 VNC 认证方式。请检查其屏幕共享设置。")
+            ? RemoteError(localized("远端未提供 Mac 账号认证。请检查「屏幕共享」是否已开启并允许该账号访问。"))
+            : RemoteError(localized("远端未提供所选的 VNC 认证方式。请检查其屏幕共享设置。"))
         if version == 3 {
             let type = try await wire.read(4).number(as: UInt32.self)
             if type == 0 { throw try await serverError() }
@@ -299,10 +299,10 @@ final class RFBClient {
             guard try await wire.read(4).number(as: UInt32.self) == 0 else {
                 if requestedType == 30 {
                     macLoginLog.notice("The server declined Mac account login")
-                    throw RemoteError("Mac 账号登录失败。请核对账号、密码及远端屏幕共享权限。")
+                    throw RemoteError(localized("Mac 账号登录失败。请核对账号、密码及远端屏幕共享权限。"))
                 }
                 if version >= 8 { throw try await serverError() }
-                throw RemoteError("VNC 密码验证失败。")
+                throw RemoteError(localized("VNC 密码验证失败。"))
             }
         }
 
@@ -327,7 +327,7 @@ final class RFBClient {
 
     private func serverError() async throws -> RemoteError {
         let reason = String(decoding: try await wire.readMessage(), as: UTF8.self)
-        return RemoteError(reason.isEmpty ? "远端拒绝了 VNC 连接。" : reason)
+        return RemoteError(reason.isEmpty ? localized("远端拒绝了 VNC 连接。") : reason)
     }
 
     private func requestUpdate(incremental: Bool) async throws {
@@ -375,7 +375,7 @@ final class RFBClient {
                 return (false, true)
             }
             guard tile.fits(width: buffer.width, height: buffer.height) else {
-                throw RemoteError("远端发送了超出画面范围的区域。")
+                throw RemoteError(localized("远端发送了超出画面范围的区域。"))
             }
             if seenEncodings.insert(encoding).inserted {
                 encodingLog.notice("Received RFB rectangle encoding \(encoding, privacy: .public)")
@@ -395,14 +395,14 @@ final class RFBClient {
                 let compressed = try await wire.readMessage(limit: 100 * 1024 * 1024)
                 let expected = tile.width * tile.height * 4
                 let data = try zlib.decompress(compressed, maximum: expected)
-                guard data.count == expected else { throw RemoteError("Zlib 更新尺寸不符。") }
+                guard data.count == expected else { throw RemoteError(localized("Zlib 更新尺寸不符。")) }
                 buffer.write(data, at: tile)
             case 7:
                 try await jpeg(tile)
             case 16:
                 try await readZRLE(tile)
             default:
-                throw RemoteError("远端使用了不支持的 VNC 编码 (\(encoding))。")
+                throw RemoteError(localized("远端使用了不支持的 VNC 编码 (%1$@)。", String(describing: encoding)))
             }
             changed = true
         }
@@ -412,7 +412,7 @@ final class RFBClient {
     private func readPointerShape(_ tile: Tile) async throws -> RFBPointerShape {
         guard tile.width > 0, tile.height > 0 else { return .hidden }
         guard tile.width <= 512, tile.height <= 512, tile.x < tile.width, tile.y < tile.height else {
-            throw RemoteError("远端光标的尺寸或热点无效。")
+            throw RemoteError(localized("远端光标的尺寸或热点无效。"))
         }
         let maskStride = (tile.width + 7) / 8
         var pixels = try await wire.read(tile.width * tile.height * 4)
@@ -435,7 +435,7 @@ final class RFBClient {
                                   bytesPerRow: tile.width * 4, space: CGColorSpaceCreateDeviceRGB(),
                                   bitmapInfo: [.byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue)],
                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else {
-            throw RemoteError("无法绘制远端光标。")
+            throw RemoteError(localized("无法绘制远端光标。"))
         }
         return .image(image, hotSpot: CGPoint(x: tile.x, y: tile.y))
     }
@@ -483,7 +483,7 @@ final class RFBClient {
                     let sub = Tile(x: Int(position >> 4), y: Int(position & 15),
                                    width: Int(size >> 4) + 1, height: Int(size & 15) + 1)
                     guard sub.fits(width: tile.width, height: tile.height) else {
-                        throw RemoteError("远端发送了无效的 Hextile 区域。")
+                        throw RemoteError(localized("远端发送了无效的 Hextile 区域。"))
                     }
                     buffer.fill(color, at: Tile(x: x + sub.x, y: y + sub.y, width: sub.width, height: sub.height))
                 }
@@ -492,7 +492,7 @@ final class RFBClient {
     }
 
     private func jpeg(_ tile: Tile) async throws {
-        guard try await wire.byte() >> 4 == 9 else { throw RemoteError("收到不支持的 Tight 编码。") }
+        guard try await wire.byte() >> 4 == 9 else { throw RemoteError(localized("收到不支持的 Tight 编码。")) }
         let first = try await wire.byte()
         var length = Int(first & 127)
         if first & 128 != 0 {
@@ -509,7 +509,7 @@ final class RFBClient {
               let context = CGContext(data: nil, width: tile.width, height: tile.height, bitsPerComponent: 8,
                 bytesPerRow: tile.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                 bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue),
-              let bytes = context.data else { throw RemoteError("无法解码远端窗口画面。") }
+              let bytes = context.data else { throw RemoteError(localized("无法解码远端窗口画面。")) }
         context.draw(image, in: CGRect(x: 0, y: 0, width: tile.width, height: tile.height))
         buffer.write(Data(bytes: bytes, count: tile.width * tile.height * 4), at: tile)
     }
@@ -528,6 +528,6 @@ private func vncResponse(_ challenge: Data, password: String) throws -> Data {
                     key, key.count, nil, input.baseAddress, 16, output.baseAddress, 16, &written)
         }
     }
-    guard status == kCCSuccess, written == 16 else { throw RemoteError("无法生成 VNC 认证响应。") }
+    guard status == kCCSuccess, written == 16 else { throw RemoteError(localized("无法生成 VNC 认证响应。")) }
     return response
 }

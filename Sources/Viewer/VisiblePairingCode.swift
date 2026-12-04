@@ -13,7 +13,9 @@ enum VisiblePairingCode {
             result.topCandidates(1).first.map { ($0, result.boundingBox) }
         }
         guard recognized.contains(where: {
-            $0.text.string.contains("Remote Window Host") || $0.text.string.contains("共享 Mac 应用窗口")
+            $0.text.string.contains("Remote Window Host") ||
+                $0.text.string.contains("共享 Mac 应用窗口") ||
+                $0.text.string.localizedCaseInsensitiveContains("Share Mac App Windows")
         }) else { return nil }
 
         let pattern = try NSRegularExpression(pattern: #"\b[0-9a-fA-F]{8}[-‐–−][0-9a-fA-F]{4}[-‐–−][0-9a-fA-F]{4}[-‐–−][0-9a-fA-F]{4}[-‐–−][0-9a-fA-F]{12}\b"#)
@@ -21,7 +23,7 @@ enum VisiblePairingCode {
         var candidates: [(code: String, bounds: CGRect)] = []
         for observation in recognized {
             let value = observation.text.string
-            if let button = value.range(of: "复制配对码") {
+            if let button = value.range(of: "复制配对码") ?? value.range(of: "Copy Pairing Code", options: .caseInsensitive) {
                 let bounds = (try? observation.text.boundingBox(for: button)?.boundingBox) ?? observation.bounds
                 anchors.append(bounds)
             }

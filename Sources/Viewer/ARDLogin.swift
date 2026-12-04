@@ -12,10 +12,10 @@ struct DesktopLogin: Sendable {
     func validate() throws {
         guard let username else { return }
         guard !username.isEmpty, !password.isEmpty else {
-            throw RemoteError("请输入远端 Mac 的登录账号和密码。")
+            throw RemoteError(localized("请输入远端 Mac 的登录账号和密码。"))
         }
         guard [username, password].allSatisfy({ $0.utf8.count < 64 && !$0.utf8.contains(0) }) else {
-            throw RemoteError("Mac 屏幕共享认证要求账号和密码各少于 64 个 UTF-8 字节。")
+            throw RemoteError(localized("Mac 屏幕共享认证要求账号和密码各少于 64 个 UTF-8 字节。"))
         }
     }
 }
@@ -25,7 +25,7 @@ let macLoginLog = Logger(subsystem: "local.remotewindow.viewer", category: "MacL
 // Apple's RFB security type 30 negotiates DH, then encrypts two fixed-width fields.
 func sendARDLogin(_ login: DesktopLogin, on wire: any RFBTransport) async throws {
     try login.validate()
-    guard let username = login.username else { throw RemoteError("缺少远端 Mac 登录账号。") }
+    guard let username = login.username else { throw RemoteError(localized("缺少远端 Mac 登录账号。")) }
     let header = try await wire.read(4)
     let generator = header.number(as: UInt16.self)
     let length = Int(header.number(2, as: UInt16.self))
@@ -52,7 +52,7 @@ func sendARDLogin(_ login: DesktopLogin, on wire: any RFBTransport) async throws
                     destination.baseAddress, destination.count, &written)
         }
     }
-    guard status == kCCSuccess, written == 128 else { throw RemoteError("无法加密 Mac 登录凭据。") }
+    guard status == kCCSuccess, written == 128 else { throw RemoteError(localized("无法加密 Mac 登录凭据。")) }
     encrypted.append(publicKey)
     try await wire.send(encrypted)
 }
@@ -62,11 +62,11 @@ private func randomData(count: Int) throws -> Data {
     let status = data.withUnsafeMutableBytes { buffer in
         SecRandomCopyBytes(kSecRandomDefault, buffer.count, buffer.baseAddress!)
     }
-    guard status == errSecSuccess else { throw RemoteError("无法生成随机认证数据。") }
+    guard status == errSecSuccess else { throw RemoteError(localized("无法生成随机认证数据。")) }
     return data
 }
 
-private var invalidDHParameters: RemoteError { RemoteError("远端返回了无效的 Mac 账号认证参数。") }
+private var invalidDHParameters: RemoteError { RemoteError(localized("远端返回了无效的 Mac 账号认证参数。")) }
 
 private struct DHGroup {
     typealias Words = [UInt64]
