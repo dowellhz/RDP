@@ -1,0 +1,149 @@
+import Foundation
+import Network
+
+struct RemoteError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+struct RemoteWindow: Codable {
+    let id: UInt32
+    let app: String
+    let title: String
+
+    var label: String { title.isEmpty ? app : "\(app) — \(title)" }
+}
+
+struct WindowList: Codable {
+    let windows: [RemoteWindow]
+    let control: Bool
+    var videoSettingsAvailable: Bool?
+    var highResolutionAvailable: Bool?
+}
+
+struct HostRequest: Codable {
+    let token: String
+    var window: UInt32?
+    var video: WindowVideoSettings?
+}
+
+let hostPairingRejected = "配对码不正确，请从远端辅助程序重新复制。"
+
+extension Data {
+    mutating func put<T: FixedWidthInteger>(_ value: T) {
+        Swift.withUnsafeBytes(of: value.bigEndian) { append(contentsOf: $0) }
+    }
+
+    func number<T: FixedWidthInteger>(_ offset: Int = 0, as: T.Type = T.self) -> T {
+        withUnsafeBytes { T(bigEndian: $0.loadUnaligned(fromByteOffset: offset, as: T.self)) }
+    }
+
+    func byte(_ offset: Int) -> UInt8 { self[startIndex + offset] }
+}
+
+protocol RFBTransport {
+    func read(_ count: Int) async throws -> Data
+    func send(_ data: Data) async throws
+}
+
+extension RFBTransport {
+    func byte() async throws -> UInt8 { try await read(1).byte(0) }
+
+    func readMessage(limit: Int = 1_048_576) async throws -> Data {
+        let size = Int(try await read(4).number(as: UInt32.self))
+        guard size <= limit else { throw RemoteError("收到的消息过大。") }
+        return try await read(size)
+    }
+
+    func sendMessage(_ payload: Data) async throws {
+        var message = Data()
+        message.put(UInt32(payload.count))
+        message.append(payload)
+        try await send(message)
+    }
+
+    func sendJSON<T: Encodable>(_ value: T) async throws {
+        try await sendMessage(JSONEncoder().encode(value))
+    }
+}
+
+protocol SessionTransport: RFBTransport {
+    func start() throws
+    func cancel()
+    func sendInput(_ data: Data)
+}
+
+final class Wire: SessionTransport, @unchecked Sendable {
+    let connection: NWConnection
+    private let queue = DispatchQueue(label: "remote-window.network")
+    private var received = Data()
+    private var offset = 0
+
+    init(_ connection: NWConnection) { self.connection = connection }
+
+    convenience init(host: String, port: UInt16) {
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        let parameters = NWParameters(tls: nil, tcp: tcp)
+        self.init(NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: parameters))
+    }
+
+    func start() { connection.start(queue: queue) }
+    func cancel() { connection.cancel() }
+
+    func sendInput(_ data: Data) {
+        connection.send(content: data, completion: .contentProcessed { _ in })
+    }
+
+    func send(_ data: Data) async throws {
+        try await withCheckedThrowingContinuation { (result: CheckedContinuation<Void, Error>) in
+            connection.send(content: data, completion: .contentProcessed { error in
+                if let error { result.resume(throwing: error) }
+                else { result.resume() }
+            })
+        }
+    }
+
+    // All reads for one connection run in a single task.
+    func read(_ count: Int) async throws -> Data {
+        while received.count - offset < count {
+            if offset != 0 {
+                received.removeFirst(offset)
+                offset = 0
+            }
+            let minimum = min(count - received.count, 256 * 1024)
+            let next: Data = try await withCheckedThrowingContinuation { result in
+                connection.receive(minimumIncompleteLength: minimum, maximumLength: max(minimum, 32 * 1024)) {
+                    data, _, _, error in
+                    if let error { result.resume(throwing: error) }
+                    else if let data, !data.isEmpty { result.resume(returning: data) }
+                    else { result.resume(throwing: RemoteError("连接已关闭。")) }
+                }
+            }
+            received.append(next)
+        }
+        let start = offset
+        offset += count
+        return received.subdata(in: (received.startIndex + start)..<(received.startIndex + offset))
+    }
+}
+
+let pixelFormat = Data([32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0])
+let windowClipboardEncoding: Int32 = -50_100
+let windowClipboardMessage: UInt8 = 249
+let windowChatEncoding: Int32 = -50_101
+let windowChatMessage: UInt8 = 248
+let rfbVersion = Data("RFB 003.008\n".utf8)
+
+func keyMessage(_ symbol: UInt32, down: Bool) -> Data {
+    var result = Data([4, down ? 1 : 0, 0, 0])
+    result.put(symbol)
+    return result
+}
+
+func pointerMessage(_ mask: UInt8, x: UInt16, y: UInt16) -> Data {
+    var result = Data([5, mask])
+    result.put(x)
+    result.put(y)
+    return result
+}

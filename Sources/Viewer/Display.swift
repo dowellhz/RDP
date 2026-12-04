@@ -1,0 +1,285 @@
+import AppKit
+
+enum RemoteDisplayZoom: Int, CaseIterable {
+    case fit
+    case original
+    case enlarged
+
+    var title: String {
+        switch self {
+        case .fit: return "适应窗口"
+        case .original: return "原始像素 · 100%"
+        case .enlarged: return "放大 · 200%"
+        }
+    }
+}
+
+class RemoteDisplay: NSView {
+    var frameImage: DesktopFrame? {
+        didSet {
+            if oldValue?.width != frameImage?.width || oldValue?.height != frameImage?.height {
+                pan = clamped(pan)
+                window?.invalidateCursorRects(for: self)
+            }
+            frameNeedsDraw = frameImage != nil
+            needsDisplay = true
+        }
+    }
+    var send: ((Data) -> Void)? {
+        didSet {
+            if (oldValue == nil) != (send == nil) { window?.invalidateCursorRects(for: self) }
+        }
+    }
+    var onFrameDrawn: (() -> Void)?
+    var zoom: RemoteDisplayZoom = .fit {
+        didSet {
+            pan = .zero
+            refreshViewport()
+        }
+    }
+    private var frameNeedsDraw = false
+    private var remoteCursor: NSCursor?
+    private var pan = CGPoint.zero
+    private var dragPoint: CGPoint?
+    private var keys: [UInt16: [UInt32]] = [:]
+    private var modifierDown = Set<UInt16>()
+    private var buttons: UInt8 = 0
+    private var lastPoint: (UInt16, UInt16)?
+    private var scrollRemainder: CGFloat = 0
+    private var tracking: NSTrackingArea?
+
+    override var acceptsFirstResponder: Bool { true }
+    override var isFlipped: Bool { true }
+
+    private var imageSize: CGSize {
+        guard let frameImage else { return .zero }
+        let width = CGFloat(frameImage.width)
+        let height = CGFloat(frameImage.height)
+        let scale: CGFloat
+        switch zoom {
+        case .fit: scale = min(bounds.width / width, bounds.height / height)
+        case .original: scale = 1 / (window?.backingScaleFactor ?? 1)
+        case .enlarged: scale = 2 / (window?.backingScaleFactor ?? 1)
+        }
+        return CGSize(width: width * scale, height: height * scale)
+    }
+
+    var imageRect: CGRect {
+        let size = imageSize
+        let offset = clamped(pan)
+        return CGRect(x: (bounds.width - size.width) / 2 + offset.x,
+                      y: (bounds.height - size.height) / 2 + offset.y, width: size.width, height: size.height)
+    }
+
+    private func clamped(_ offset: CGPoint) -> CGPoint {
+        let size = imageSize
+        let x = max(0, (size.width - bounds.width) / 2)
+        let y = max(0, (size.height - bounds.height) / 2)
+        return CGPoint(x: min(x, max(-x, offset.x)), y: min(y, max(-y, offset.y)))
+    }
+
+    func refreshViewport() {
+        pan = clamped(pan)
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+    }
+
+    func setPointerShape(_ shape: RFBPointerShape?) {
+        switch shape {
+        case .none:
+            remoteCursor = nil
+        case .hidden:
+            let image = NSImage(size: CGSize(width: 1, height: 1), flipped: false) { _ in true }
+            remoteCursor = NSCursor(image: image, hotSpot: .zero)
+        case .image(let image, let hotSpot):
+            let cursor = NSImage(cgImage: image, size: CGSize(width: image.width, height: image.height))
+            remoteCursor = NSCursor(image: cursor, hotSpot: hotSpot)
+        }
+        window?.invalidateCursorRects(for: self)
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if let remoteCursor, send != nil {
+            let rect = imageRect.intersection(visibleRect)
+            if !rect.isNull, !rect.isEmpty { addCursorRect(rect, cursor: remoteCursor) }
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.black.setFill()
+        dirtyRect.fill()
+        if let frameImage {
+            NSImage(cgImage: frameImage.image, size: NSSize(width: frameImage.width, height: frameImage.height))
+                .draw(in: imageRect, from: .zero, operation: .copy, fraction: 1, respectFlipped: true,
+                      hints: zoom == .fit ? nil : [.interpolation: NSNumber(value: NSImageInterpolation.none.rawValue)])
+            if frameNeedsDraw {
+                frameNeedsDraw = false
+                onFrameDrawn?()
+            }
+        } else {
+            let text = "正在等待远端画面…" as NSString
+            let attributes: [NSAttributedString.Key: Any] = [
+                .foregroundColor: NSColor.lightGray, .font: NSFont.systemFont(ofSize: 14)
+            ]
+            let size = text.size(withAttributes: attributes)
+            text.draw(at: CGPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2),
+                      withAttributes: attributes)
+        }
+    }
+
+    override func updateTrackingAreas() {
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+        super.updateTrackingAreas()
+    }
+
+    private func pointer(_ event: NSEvent, button: UInt8 = 0, down: Bool? = nil) {
+        guard let frameImage else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        let rect = imageRect
+        guard rect.width > 0, rect.height > 0, rect.contains(point) || buttons != 0 else { return }
+        let x = UInt16(max(0, min(frameImage.width - 1, Int((point.x - rect.minX) / rect.width * CGFloat(frameImage.width)))))
+        let y = UInt16(max(0, min(frameImage.height - 1, Int((point.y - rect.minY) / rect.height * CGFloat(frameImage.height)))))
+        lastPoint = (x, y)
+        if let down { buttons = down ? buttons | button : buttons & ~button }
+        send?(pointerMessage(buttons, x: x, y: y))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        if zoom != .fit, event.modifierFlags.contains(.option) {
+            releaseInput()
+            dragPoint = convert(event.locationInWindow, from: nil)
+            return
+        }
+        pointer(event, button: 1, down: true)
+    }
+    override func mouseUp(with event: NSEvent) {
+        if dragPoint != nil { dragPoint = nil; return }
+        pointer(event, button: 1, down: false)
+    }
+    override func rightMouseDown(with event: NSEvent) { pointer(event, button: 4, down: true) }
+    override func rightMouseUp(with event: NSEvent) { pointer(event, button: 4, down: false) }
+    override func otherMouseDown(with event: NSEvent) {
+        if event.buttonNumber == 2 { pointer(event, button: 2, down: true) }
+    }
+    override func otherMouseUp(with event: NSEvent) {
+        if event.buttonNumber == 2 { pointer(event, button: 2, down: false) }
+    }
+    override func mouseMoved(with event: NSEvent) { pointer(event) }
+    override func mouseDragged(with event: NSEvent) {
+        if let previous = dragPoint {
+            let point = convert(event.locationInWindow, from: nil)
+            pan.x += point.x - previous.x
+            pan.y += point.y - previous.y
+            dragPoint = point
+            refreshViewport()
+        } else {
+            pointer(event)
+        }
+    }
+    override func rightMouseDragged(with event: NSEvent) { pointer(event) }
+    override func otherMouseDragged(with event: NSEvent) { pointer(event) }
+
+    override func scrollWheel(with event: NSEvent) {
+        if zoom != .fit && event.modifierFlags.contains(.option) {
+            pan.x += event.scrollingDeltaX
+            pan.y += event.scrollingDeltaY
+            refreshViewport()
+            return
+        }
+        guard imageRect.contains(convert(event.locationInWindow, from: nil)) else { return }
+        pointer(event)
+        guard let (x, y) = lastPoint else { return }
+        scrollRemainder += event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / 12 : event.scrollingDeltaY
+        let steps = Int(scrollRemainder)
+        scrollRemainder -= CGFloat(steps)
+        let mask: UInt8 = steps > 0 ? 8 : 16
+        for _ in 0..<min(12, abs(steps)) {
+            send?(pointerMessage(buttons | mask, x: x, y: y))
+            send?(pointerMessage(buttons, x: x, y: y))
+        }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.modifierFlags.contains(.command), window?.firstResponder === self else { return false }
+        // Keep the usual window close and application quit shortcuts local.
+        if ["w", "q", "1"].contains(event.charactersIgnoringModifiers?.lowercased() ?? "") { return false }
+        if event.modifierFlags.contains(.control), event.charactersIgnoringModifiers?.lowercased() == "f" { return false }
+        guard send != nil else { return false }
+        keyDown(with: event)
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let symbols = keys[event.keyCode] ?? symbols(for: event)
+        keys[event.keyCode] = symbols
+        for symbol in symbols { send?(keyMessage(symbol, down: true)) }
+    }
+
+    override func keyUp(with event: NSEvent) {
+        for symbol in keys.removeValue(forKey: event.keyCode) ?? [] { send?(keyMessage(symbol, down: false)) }
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        guard let symbol = modifierKeys[event.keyCode] else { return }
+        let flags: [UInt16: NSEvent.ModifierFlags] = [
+            56: .shift, 60: .shift, 59: .control, 62: .control,
+            58: .option, 61: .option, 55: .command, 54: .command
+        ]
+        guard let flag = flags[event.keyCode] else { return }
+        let down = event.modifierFlags.contains(flag) && !modifierDown.contains(event.keyCode)
+        if down { modifierDown.insert(event.keyCode) }
+        else if modifierDown.remove(event.keyCode) == nil { return }
+        send?(keyMessage(symbol, down: down))
+    }
+
+    private func symbols(for event: NSEvent) -> [UInt32] {
+        if let symbol = specialKeys[event.keyCode] { return [symbol] }
+        let isShortcut = !event.modifierFlags.intersection([.command, .control]).isEmpty
+        let text = isShortcut ? event.charactersIgnoringModifiers : event.characters
+        return textSymbols(text ?? "")
+    }
+
+    private func textSymbols(_ text: String) -> [UInt32] {
+        text.unicodeScalars.compactMap { scalar in
+            switch scalar.value {
+            case 0x20...0x7e, 0xa0...0xff: return scalar.value
+            case 0x100...0x10ffff: return scalar.value | 0x01000000
+            default: return nil
+            }
+        }
+    }
+
+    func sendCommittedText(_ text: String) {
+        guard let send else { return }
+        let symbols = textSymbols(text)
+        guard !symbols.isEmpty else { return }
+        let modifiers = modifierDown.compactMap { modifierKeys[$0] }
+        var message = Data()
+        for symbol in modifiers { message.append(keyMessage(symbol, down: false)) }
+        for symbol in symbols {
+            message.append(keyMessage(symbol, down: true))
+            message.append(keyMessage(symbol, down: false))
+        }
+        for symbol in modifiers { message.append(keyMessage(symbol, down: true)) }
+        send(message)
+    }
+
+    func releaseInput() {
+        for symbol in keys.values.joined() { send?(keyMessage(symbol, down: false)) }
+        for code in modifierDown {
+            if let symbol = modifierKeys[code] { send?(keyMessage(symbol, down: false)) }
+        }
+        keys.removeAll()
+        modifierDown.removeAll()
+        if buttons != 0, let (x, y) = lastPoint { send?(pointerMessage(0, x: x, y: y)) }
+        buttons = 0
+        scrollRemainder = 0
+        dragPoint = nil
+    }
+}

@@ -1,0 +1,39 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+mkdir -p build/module-cache
+
+build_app() {
+    local title="$1" bundle_id="$2" source="$3" executable="$4"
+    local app="build/$title.app" plist="build/$title.app/Contents/Info.plist"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+    cp Assets/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+    cat > "$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>$title</string>
+<key>CFBundleIdentifier</key><string>$bundle_id</string>
+<key>CFBundleExecutable</key><string>$executable</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>24</string>
+<key>CFBundleShortVersionString</key><string>0.2.22</string>
+<key>CFBundleIconFile</key><string>AppIcon.icns</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSLocalNetworkUsageDescription</key><string>连接局域网内的 Mac 并显示远程桌面。</string>
+<key>NSBonjourServices</key><array><string>_rfb._tcp</string></array>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+    local architectures=(arm64 x86_64)
+    local arch
+    for arch in "${architectures[@]}"; do
+        swiftc -module-cache-path build/module-cache -swift-version 5 -O -target "$arch-apple-macosx14.0" \
+            Sources/Shared/*.swift "$source"/*.swift -o "build/$executable-$arch"
+    done
+    lipo -create "build/$executable-arm64" "build/$executable-x86_64" -output "$app/Contents/MacOS/$executable"
+    rm "build/$executable-arm64" "build/$executable-x86_64"
+    codesign --force --sign "${REMOTE_WINDOW_SIGN_IDENTITY:--}" "$app"
+}
+build_app "Remote Window" "local.remotewindow.viewer" Sources/Viewer RemoteWindow
+build_app "Remote Window Host" "local.remotewindow.host" Sources/Host RemoteWindowHost
