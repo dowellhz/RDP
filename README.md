@@ -70,3 +70,7 @@ open "build/Remote Window.app"
 ```
 
 两个通用 App 都在 `build/`。默认使用本地签名。若有自己的代码签名证书，可在构建前设置 `REMOTE_WINDOW_SIGN_IDENTITY`。重新构建或更换签名后，macOS 可能要求重新授权辅助程序。
+
+## 许可证
+
+本项目采用 [MIT 许可证](LICENSE)。
