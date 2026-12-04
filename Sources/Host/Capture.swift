@@ -16,7 +16,7 @@ func shareableWindows() async throws -> [SCWindow] {
 
 func windowInfo(_ window: SCWindow) -> RemoteWindow {
     RemoteWindow(id: window.windowID, app: window.owningApplication?.applicationName ?? "应用",
-                 title: window.title ?? "")
+                 title: window.title ?? "", ownerPID: window.owningApplication?.processID)
 }
 
 struct CapturedWindow {

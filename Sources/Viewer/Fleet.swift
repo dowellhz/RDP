@@ -698,7 +698,7 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         }
     }
 
-    private func connectSSH(_ mac: ManagedMac) async -> SSHLogin? {
+    func connectSSH(_ mac: ManagedMac) async -> SSHLogin? {
         do { return try await sshLogin.login(to: mac) }
         catch {
             alert("无法连接 SSH", error.localizedDescription)

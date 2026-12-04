@@ -75,7 +75,10 @@ final class WindowServer {
                                                        videoSettingsAvailable: true, highResolutionAvailable: true))
                     return
                 }
-                guard let window = windows.first(where: { $0.windowID == windowID }) else {
+                guard let window = windows.first(where: {
+                    $0.windowID == windowID &&
+                    (request.ownerPID == nil || $0.owningApplication?.processID == request.ownerPID)
+                }) else {
                     throw RemoteError("所选窗口已离开当前桌面，请重新获取列表。")
                 }
                 target = WindowCapture(target: window, quality: settings.quality)

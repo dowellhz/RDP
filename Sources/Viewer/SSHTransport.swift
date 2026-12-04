@@ -1,6 +1,10 @@
 import Darwin
 import Foundation
 
+struct SSHAuthenticationRequired: LocalizedError {
+    var errorDescription: String? { "SSH 登录已失效，请重新登录。" }
+}
+
 final class SSHTransport: SessionTransport, @unchecked Sendable {
     private let mac: ManagedMac
     private let login: SSHLogin
@@ -11,6 +15,7 @@ final class SSHTransport: SessionTransport, @unchecked Sendable {
     private let reads = DispatchQueue(label: "remote-window.ssh.read")
     private let writes = DispatchQueue(label: "remote-window.ssh.write")
     private let lock = NSLock()
+    private let stderrFinished = DispatchSemaphore(value: 0)
     private var stderr = Data()
 
     init(mac: ManagedMac, port: UInt16, login: SSHLogin) {
@@ -29,7 +34,11 @@ final class SSHTransport: SessionTransport, @unchecked Sendable {
         let errorLog = errors.fileHandleForReading
         errorLog.readabilityHandler = { [weak self] reader in
             let bytes = reader.availableData
-            if bytes.isEmpty { reader.readabilityHandler = nil }
+            if bytes.isEmpty {
+                reader.readabilityHandler = nil
+                self?.stderrFinished.signal()
+                return
+            }
             guard let self else { return }
             self.lock.withLock { self.stderr.append(bytes.prefix(max(0, 8096 - self.stderr.count))) }
         }
@@ -65,9 +74,12 @@ final class SSHTransport: SessionTransport, @unchecked Sendable {
                     while bytes.count < count {
                         let size = min(256 * 1024, count - bytes.count)
                         guard let next = try fromRemote.fileHandleForReading.read(upToCount: size), !next.isEmpty else {
+                            // Let the stderr reader finish before deciding whether SSH needs a new login.
+                            _ = stderrFinished.wait(timeout: .now() + .milliseconds(300))
                             let log = lock.withLock {
                                 String(decoding: stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                             }
+                            if log.contains(": Permission denied (") { throw SSHAuthenticationRequired() }
                             if let guidance = RemoteAdmin.sshFailureExplanation(mac, output: log) {
                                 throw RemoteError(guidance)
                             }

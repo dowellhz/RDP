@@ -42,9 +42,9 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     } quick: { [weak self] in
         self?.showConnection()
     } tunnelDesktop: { [weak self] mac, login, ssh in
-        self?.openDisplay(mac.host, mac.vncPort, login, target: nil) {
+        self?.openDisplay(mac.host, mac.vncPort, login, target: nil, makeTransport: {
             SSHTransport(mac: mac, port: mac.vncPort, login: ssh)
-        }
+        })
     } tunnelWindow: { [weak self] mac, ssh in
         self?.openWindowViaSSH(mac, ssh: ssh)
     } focusConnection: { [weak self] host in
@@ -306,9 +306,15 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                 guard let (token, list) = pairing, let selection = chooseWindow(list, label: mac.label) else { return }
                 sessions[key]?.close()
                 pendingSSHWindows.remove(key)
+                var activeSSH = ssh
                 openDisplay(mac.host, 5901, DesktopLogin(password: token),
-                            target: selection.window, observe: !list.control, video: selection.video) {
-                    SSHTransport(mac: mac, port: 5901, login: ssh)
+                            target: selection.window, observe: !list.control, video: selection.video,
+                            renewSSH: { [weak self] in
+                    guard let login = await self?.fleet.connectSSH(mac) else { return false }
+                    activeSSH = login
+                    return true
+                }) {
+                    SSHTransport(mac: mac, port: 5901, login: activeSSH)
                 }
             } catch {
                 let dialog = NSAlert()
@@ -325,7 +331,7 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         do {
             let wire = SSHTransport(mac: mac, port: 5901, login: ssh)
             return (candidate, try await fetchWindowList(over: wire, token: candidate, timeoutSeconds: 12))
-        } catch let error as RemoteError where allowManualFallback && error.localizedDescription == hostPairingRejected {
+        } catch let error as WindowHostRejection where allowManualFallback && error.message == hostPairingRejected {
             return nil
         }
     }
@@ -368,11 +374,12 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     }
 
     private func openDisplay(_ host: String, _ port: UInt16, _ login: DesktopLogin, target: RemoteWindow?, observe: Bool = false, video: WindowVideoSettings = WindowVideoSettings(),
+                             renewSSH: (() async -> Bool)? = nil,
                              makeTransport: (() -> any SessionTransport)? = nil) {
         guard !focusConnection(to: host) else { return }
         let key = remoteDeviceKey(host)
         let session = DisplaySession(host: host, port: port, login: login, target: target, observe: observe, video: video,
-                                     makeTransport: makeTransport) { [weak self] in
+                                     renewSSH: renewSSH, makeTransport: makeTransport) { [weak self] in
             self?.sessions[key] = nil
         }
         sessions[key] = session
@@ -380,9 +387,14 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     }
 }
 
+private struct WindowHostRejection: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
 private func readHostStatus(_ wire: any RFBTransport) async throws {
     if try await wire.byte() != 0 {
-        throw RemoteError(String(decoding: try await wire.readMessage(), as: UTF8.self))
+        throw WindowHostRejection(message: String(decoding: try await wire.readMessage(), as: UTF8.self))
     }
 }
 
@@ -397,6 +409,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     private var titlebarContent: NSView?
     private var wire: any SessionTransport
     private let makeTransport: () -> any SessionTransport
+    private let renewSSH: (() async -> Bool)?
     private let target: RemoteWindow?
     private let login: DesktopLogin
     private let video: WindowVideoSettings
@@ -431,6 +444,9 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     private var closed = false
     private var connectionID = UUID()
     private var connectionTask: Task<Void, Never>?
+    private var windowRecovery: Task<Void, Never>?
+    private var windowRecoveryAttempt = 0
+    private static let windowRecoveryDelays = [1, 2, 4, 8, 15, 15]
     private var connectionMode: VNCConnectionMode = .standard
     private var modeButton: NSButton?
     private var streamingUpdates = false
@@ -442,9 +458,10 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     private var offeredCredentialSave = false
 
     init(host: String, port: UInt16, login: DesktopLogin, target: RemoteWindow?, observe: Bool, video: WindowVideoSettings,
-         makeTransport: (() -> any SessionTransport)?, onClose: @escaping () -> Void) {
-        let factory = makeTransport ?? { Wire(host: host, port: port) }
+         renewSSH: (() async -> Bool)? = nil, makeTransport: (() -> any SessionTransport)?, onClose: @escaping () -> Void) {
+        let factory = makeTransport ?? { Wire(host: host, port: port, keepAlive: target != nil) }
         self.makeTransport = factory
+        self.renewSSH = renewSSH
         wire = factory()
         self.target = target
         display = target == nil ? RemoteDisplay() : WindowTextDisplay()
@@ -495,7 +512,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
             cursorHandler = nil
         }
         do { try wire.start() }
-        catch { showError(error); return }
+        catch { connectionFailed(error); return }
         let timeout = Task {
             try? await Task.sleep(for: .seconds(15))
             if !Task.isCancelled { wire.cancel() }
@@ -504,7 +521,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
             defer { timeout.cancel(); wire.cancel() }
             do {
                 if let target {
-                    try await wire.sendJSON(HostRequest(token: login.password, window: target.id, video: video))
+                    try await wire.sendJSON(HostRequest(token: login.password, window: target.id, video: video, ownerPID: target.ownerPID))
                     try await readHostStatus(wire)
                 }
                 try await RFBClient(wire: wire, statistics: statistics).run(password: target == nil ? login.password : "", username: login.username,
@@ -513,15 +530,19 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
                     guard let self, connectionID == id, !closed else { return }
                     didReceiveClipboard(text)
                 }, windowClipboardAvailable: { [weak self] in
-                    self?.windowClipboard = true
-                    self?.updateInput()
+                    guard let self, connectionID == id, !closed else { return }
+                    windowClipboard = true
+                    updateInput()
                 }, chatAvailable: { [weak self] in
-                    self?.chatAvailable = true
-                    self?.updateInput()
+                    guard let self, connectionID == id, !closed else { return }
+                    chatAvailable = true
+                    updateInput()
                 }, chatMessage: { [weak self] text in
-                    self?.sessionChat().received(text)
+                    guard let self, connectionID == id, !closed else { return }
+                    sessionChat().received(text)
                 }, windowCodec: { [weak self] codec in
-                    self?.setWindowSubtitle(codec)
+                    guard let self, connectionID == id, !closed else { return }
+                    setWindowSubtitle(codec)
                 }, desktopLayout: { [weak self] layout in
                     guard let self, connectionID == id, !closed else { return }
                     updateDesktopLayout(layout)
@@ -539,8 +560,8 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
                     show(frame)
                 }
             } catch {
-                guard let self, connectionID == id, !closed else { return }
-                showError(error)
+                guard let self, connectionID == id, !closed, !Task.isCancelled else { return }
+                connectionFailed(error)
             }
         }
     }
@@ -1181,6 +1202,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     private func show(_ frame: DesktopFrame) {
         if awaitingFrame {
             awaitingFrame = false
+            windowRecoveryAttempt = 0
             updateInput()
             if target == nil { refreshConnectionMode() }
         }
@@ -1198,6 +1220,82 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
             receivedFrame = true
         }
         display.frameImage = frame
+    }
+
+    private func connectionFailed(_ error: Error) {
+        guard target != nil, receivedFrame else { showError(error); return }
+        display.releaseInput()
+        inputReady = false
+        awaitingFrame = true
+        clipboard = nil
+        windowClipboard = false
+        chatAvailable = false
+        chat?.disconnect()
+        chat = nil
+        finishClipboardRequest()
+        toolbarFeedback?.popover.close()
+        updateInput()
+
+        let delays = Self.windowRecoveryDelays
+        guard !(error is WindowHostRejection), !(error is SSHAuthenticationRequired),
+              windowRecoveryAttempt < delays.count else {
+            showWindowRecoveryFailure(error)
+            return
+        }
+        let delay = delays[windowRecoveryAttempt]
+        windowRecoveryAttempt += 1
+        setWindowSubtitle("连接中断 · 自动恢复（\(windowRecoveryAttempt)/\(delays.count)）")
+        windowRecovery = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard let self, !closed, !Task.isCancelled else { return }
+            windowRecovery = nil
+            reconnectWindow()
+        }
+    }
+
+    private func reconnectWindow() {
+        wire.cancel()
+        wire = makeTransport()
+        connect()
+    }
+
+    private func showWindowRecoveryFailure(_ error: Error) {
+        let alert = NSAlert()
+        alert.messageText = "暂时无法恢复远端窗口"
+        alert.informativeText = error.localizedDescription
+        setWindowSubtitle("连接已中断")
+        if error is WindowHostRejection {
+            alert.addButton(withTitle: "关闭窗口")
+            alert.beginSheetModal(for: window) { [weak self] _ in self?.window.close() }
+            return
+        }
+        let requiresLogin = error is SSHAuthenticationRequired && renewSSH != nil
+        alert.addButton(withTitle: requiresLogin ? "重新登录 SSH" : "重试")
+        if !requiresLogin, renewSSH != nil { alert.addButton(withTitle: "重新登录 SSH") }
+        alert.addButton(withTitle: "关闭窗口")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, !closed else { return }
+            if response == .alertFirstButtonReturn, !requiresLogin {
+                windowRecoveryAttempt = 0
+                setWindowSubtitle("正在恢复远端窗口…")
+                reconnectWindow()
+            } else if let renewSSH, requiresLogin ? response == .alertFirstButtonReturn : response == .alertSecondButtonReturn {
+                windowRecovery = Task { [weak self] in
+                    let renewed = await renewSSH()
+                    guard let self, !closed, !Task.isCancelled else { return }
+                    windowRecovery = nil
+                    if renewed {
+                        windowRecoveryAttempt = 0
+                        setWindowSubtitle("正在恢复远端窗口…")
+                        reconnectWindow()
+                    } else {
+                        showWindowRecoveryFailure(error)
+                    }
+                }
+            } else {
+                window.close()
+            }
+        }
     }
 
     private func showError(_ error: Error) {
@@ -1238,6 +1336,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         display.releaseInput()
         display.send = nil
         connectionTask?.cancel()
+        windowRecovery?.cancel()
         wire.cancel()
         onClose()
     }

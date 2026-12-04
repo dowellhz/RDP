@@ -10,6 +10,7 @@ struct RemoteWindow: Codable {
     let id: UInt32
     let app: String
     let title: String
+    var ownerPID: Int32?
 
     var label: String { title.isEmpty ? app : "\(app) — \(title)" }
 }
@@ -25,6 +26,7 @@ struct HostRequest: Codable {
     let token: String
     var window: UInt32?
     var video: WindowVideoSettings?
+    var ownerPID: Int32?
 }
 
 let hostPairingRejected = "配对码不正确，请从远端辅助程序重新复制。"
@@ -81,9 +83,15 @@ final class Wire: SessionTransport, @unchecked Sendable {
 
     init(_ connection: NWConnection) { self.connection = connection }
 
-    convenience init(host: String, port: UInt16) {
+    convenience init(host: String, port: UInt16, keepAlive: Bool = false) {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
+        if keepAlive {
+            tcp.enableKeepalive = true
+            tcp.keepaliveIdle = 15
+            tcp.keepaliveInterval = 5
+            tcp.keepaliveCount = 3
+        }
         let parameters = NWParameters(tls: nil, tcp: tcp)
         self.init(NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: parameters))
     }
