@@ -77,6 +77,50 @@ open "build/Remote Window.app"
 
 两个通用 App 都在 `build/`。默认使用本地签名。若有自己的代码签名证书，可在构建前设置 `REMOTE_WINDOW_SIGN_IDENTITY`。重新构建或更换签名后，macOS 可能要求重新授权辅助程序。
 
+## CLI
+
+构建后可运行 `./build/rdp`。安装客户端后，CLI 位于 `/Applications/Remote Window.app/Contents/MacOS/rdp`。它连接同一 macOS 用户的 Remote Window 客户端。客户端未运行时，CLI 会尝试打开它。如果 agent 的沙箱限制启动图形应用，先手动打开客户端。
+
+```sh
+./build/rdp devices
+./build/rdp sessions
+./build/rdp windows DEVICE
+./build/rdp desktop DEVICE --observe
+./build/rdp window DEVICE WINDOW_ID --high
+./build/rdp status DEVICE
+./build/rdp close DEVICE
+```
+
+`DEVICE` 可以是 `devices` 返回的设备 ID、完整主机名或设备名。`window` 的编号来自 `windows`。单窗口需要远端 Host 已开始共享，并使用已信任的 SSH 密钥或客户端当前的 SSH 登录。完整桌面使用已保存到钥匙串的登录资料。CLI 的参数和输出都不包含密码或配对码。
+
+命令在标准输出返回一行 JSON。成功时 `ok: true` 且退出码为 0，失败时返回 `ok: false`、`error.code` 和 `error.message`。退出码 2 表示参数错误，其余失败使用 1。打开命令返回本地会话及其当前状态，调用方可轮询 `sessions`，等待 `state` 变为 `connected`。默认保留现有连接，传入 `--replace` 可以切换或更改该设备的会话。`--observe` 只查看画面。
+
+打开后，用 `wait` 等首帧。用 `screenshot` 把最近解码的完整画面保存成 PNG。状态里的 `frameAt` 是本机收到该帧的 Unix 时间。鼠标坐标以实际帧左上角为原点。截图和输入接受可选的 `--session ID`，ID 来自 `status` 或 `wait`。会话已经切换时，命令返回错误。
+
+```sh
+./build/rdp wait DEVICE 20
+./build/rdp screenshot DEVICE frame.png --session SESSION_ID
+./build/rdp click DEVICE 220 120 left --session SESSION_ID
+./build/rdp scroll DEVICE 220 120 -3 --session SESSION_ID
+printf '%s' '你好' | ./build/rdp text DEVICE --session SESSION_ID
+./build/rdp key DEVICE Return --session SESSION_ID
+./build/rdp key DEVICE a command --session SESSION_ID
+./build/rdp clipboard-get DEVICE
+printf '%s' '剪贴板文字' | ./build/rdp clipboard-set DEVICE
+```
+
+输入和设置剪贴板需要已有控制会话。`sent: true` 表示事件已写入连接，可用新截图确认远端应用反应。输入和剪贴板设置从 stdin 读取，支持最多 16 KiB UTF-8。`text` 的回车和 Tab 通过 `key` 单独发送。完整桌面的剪贴板读取使用远端已发送的内容。跟新版 Host 查询 `windows` 时，若能确定锁屏状态，响应还会包含 `screenLocked`。
+
+```sh
+./build/rdp diagnose DEVICE
+./build/rdp tasks DEVICE
+./build/rdp report DEVICE inventory
+./build/rdp upload DEVICE ./notes.txt /Users/remote/Downloads
+./build/rdp download DEVICE /Users/remote/Downloads/notes.txt ./received.txt
+```
+
+`diagnose` 分别返回 VNC 和 SSH 探测结果。`tasks` 返回该设备的任务记录状态。`report` 支持 `check`、`inventory`、`software`、`usage`、`storage` 和 `network`。上传和下载使用已认证的 SSH，支持单个普通文件，目标文件已存在时返回错误。
+
 ## 许可证
 
 本项目采用 [MIT 许可证](LICENSE)。

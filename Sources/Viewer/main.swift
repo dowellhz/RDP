@@ -35,6 +35,7 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private var pendingSSHWindows = Set<String>()
     private var sessions: [String: DisplaySession] = [:]
     private var observations: [UUID: ObserveGrid] = [:]
+    private var cliEndpoint: ViewerCLIEndpoint?
     private lazy var fleet = Fleet { [weak self] mac, secret, observe in
         self?.openDisplay(mac.host, mac.vncPort, secret, target: nil, observe: observe)
     } grid: { [weak self] targets in
@@ -106,6 +107,10 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         renderMode()
         connectionWindow.center()
         showFleet()
+        cliEndpoint = try? ViewerCLIEndpoint { [weak self] request in
+            guard let self else { return .failure("app_closed", "Remote Window is closing.") }
+            return await handleCLI(request)
+        }
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -306,22 +311,27 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                 guard let (token, list) = pairing, let selection = chooseWindow(list, label: mac.label) else { return }
                 sessions[key]?.close()
                 pendingSSHWindows.remove(key)
-                var activeSSH = ssh
-                openDisplay(mac.host, 5901, DesktopLogin(password: token),
-                            target: selection.window, observe: !list.control, video: selection.video,
-                            renewSSH: { [weak self] in
-                    guard let login = await self?.fleet.connectSSH(mac) else { return false }
-                    activeSSH = login
-                    return true
-                }) {
-                    SSHTransport(mac: mac, port: 5901, login: activeSSH)
-                }
+                openPairedWindow(mac, ssh: ssh, token: token, window: selection.window,
+                                 observe: !list.control, video: selection.video)
             } catch {
                 let dialog = NSAlert()
                 dialog.messageText = localized("无法获取远端窗口")
                 dialog.informativeText = error.localizedDescription
                 dialog.runModal()
             }
+        }
+    }
+
+    private func openPairedWindow(_ mac: ManagedMac, ssh: SSHLogin, token: String, window: RemoteWindow,
+                                  observe: Bool, video: WindowVideoSettings) {
+        var activeSSH = ssh
+        openDisplay(mac.host, 5901, DesktopLogin(password: token), target: window, observe: observe, video: video,
+                    renewSSH: { [weak self] in
+            guard let login = await self?.fleet.connectSSH(mac) else { return false }
+            activeSSH = login
+            return true
+        }) {
+            SSHTransport(mac: mac, port: 5901, login: activeSSH)
         }
     }
 
@@ -336,7 +346,8 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         }
     }
 
-    private func fetchWindowList(over wire: any SessionTransport, token: String, timeoutSeconds: Int) async throws -> WindowList {
+    private func fetchWindowList(over wire: any SessionTransport, token: String, timeoutSeconds: Int,
+                                 allowEmpty: Bool = false) async throws -> WindowList {
         try wire.start()
         let timeout = Task {
             try? await Task.sleep(for: .seconds(timeoutSeconds))
@@ -346,7 +357,7 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         try await wire.sendJSON(HostRequest(token: token))
         try await readHostStatus(wire)
         let list = try JSONDecoder().decode(WindowList.self, from: await wire.readMessage())
-        guard !list.windows.isEmpty else { throw RemoteError(localized("远端没有可共享的应用窗口。")) }
+        guard allowEmpty || !list.windows.isEmpty else { throw RemoteError(localized("远端没有可共享的应用窗口。")) }
         return list
     }
 
@@ -387,6 +398,151 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     }
 }
 
+extension Viewer {
+    fileprivate func handleCLI(_ request: CLIRequest) async -> CLIReply {
+        do {
+            switch request.command {
+            case .devices:
+                return CLIReply(devices: fleet.cliDevices.map {
+                    CLIDevice(id: $0.id, name: $0.label, host: $0.host, port: $0.vncPort, sshConfigured: $0.validSSH)
+                })
+            case .sessions:
+                let all = sessions.values.map(\.cliSession) + observations.values.flatMap(\.cliSessions)
+                return CLIReply(sessions: all.sorted { $0.host < $1.host })
+            default: break
+            }
+            let mac = try cliDevice(request.device)
+            let key = remoteDeviceKey(mac.host)
+            switch request.command {
+            case .diagnose:
+                let (vnc, ssh) = await RemoteAdmin.connectionPorts(mac)
+                return CLIReply(diagnostics: [vnc, ssh])
+            case .tasks:
+                return CLIReply(tasks: fleet.cliTasks(for: mac))
+            case .upload, .download:
+                let login = try await cliLogin(mac)
+                let path = try await RemoteAdmin.transferCLIFile(request, mac: mac, login: login)
+                return CLIReply(savedTo: path)
+            case .report:
+                guard let name = request.value, let action = AdminAction(rawValue: name),
+                      [.check, .inventory, .software, .usage, .storage, .network].contains(action) else {
+                    return .failure("invalid_arguments", "Choose a supported read-only report. Run rdp --help.")
+                }
+                let login = action.requiresSSH ? try await cliLogin(mac) : .key
+                let result = await RemoteAdmin.run(AdminPlan(action: action), on: mac, login: login, timeout: 18)
+                return result.succeeded ? CLIReply(text: result.output) : .failure("report_failed", result.output)
+            case .status, .screenshot, .click, .scroll, .key, .text, .clipboardGet, .clipboardSet:
+                guard let session = sessions[key] else {
+                    if request.command == .status, let tile = observations.values.flatMap(\.cliSessions).first(where: {
+                        remoteDeviceKey($0.host) == key
+                    }) { return CLIReply(session: tile) }
+                    return .failure("no_session", "Open a desktop or window session for this device first.")
+                }
+                return try await session.handleCLI(request)
+            default: break
+            }
+            if request.command == .window, request.window == nil || request.window == 0 {
+                return .failure("invalid_arguments", "A valid window ID is required.")
+            }
+            if request.command == .close {
+                if let session = sessions[key] { session.close(); return CLIReply(closed: true) }
+                if observations.values.contains(where: { $0.isViewing(key) }) {
+                    throw CLIError(code: "observe_grid", message: "Close this device from the observation grid in Remote Window.")
+                }
+                return CLIReply(closed: false)
+            }
+            if request.command == .desktop || request.command == .window {
+                if let reused = try cliConnection(request, key: key) { return CLIReply(session: reused) }
+            }
+            switch request.command {
+            case .desktop:
+                let endpoint = DesktopEndpoint(host: mac.host, port: mac.vncPort)
+                guard let login = try await DesktopCredentials.shared.read(for: endpoint, allowInteraction: false) else {
+                    throw CLIError(code: "desktop_auth_required", message: "Connect in Remote Window and save the device’s desktop login in Keychain.")
+                }
+                try login.validate()
+                if let reused = try cliConnection(request, key: key) { return CLIReply(session: reused) }
+                sessions[key]?.close()
+                openDisplay(mac.host, mac.vncPort, login, target: nil, observe: request.observe == true)
+            case .windows, .window:
+                let ssh = try await cliLogin(mac)
+                guard let token = await RemoteAdmin.windowHostPairingCode(mac, login: ssh) else {
+                    throw CLIError(code: "host_not_sharing", message: "Start sharing in Remote Window Host using the same macOS account as the SSH login.")
+                }
+                let list = try await fetchWindowList(over: SSHTransport(mac: mac, port: 5901, login: ssh),
+                                                     token: token, timeoutSeconds: 12, allowEmpty: true)
+                let high = list.highResolutionAvailable == true
+                if request.command == .windows {
+                    let windows = list.windows.map { CLIWindow(id: $0.id, app: $0.app, title: $0.title) }
+                    return CLIReply(windows: windows, control: list.control, highResolution: high, screenLocked: list.screenLocked)
+                }
+                guard let target = list.windows.first(where: { $0.id == request.window }) else {
+                    throw CLIError(code: "window_not_found", message: "This window is unavailable. Run rdp windows again.")
+                }
+                guard request.high != true || high else {
+                    throw CLIError(code: "high_resolution_unavailable", message: "This Host does not offer high-resolution window capture.")
+                }
+                if let reused = try cliConnection(request, key: key) { return CLIReply(session: reused) }
+                sessions[key]?.close()
+                openPairedWindow(mac, ssh: ssh, token: token, window: target,
+                                 observe: request.observe == true || !list.control,
+                                 video: WindowVideoSettings(captureQuality: request.high == true ? .high : nil))
+            default:
+                return .failure("invalid_arguments", "This CLI operation is unsupported.")
+            }
+            guard let session = sessions[key] else {
+                return .failure("connection_busy", "Another operation is already opening this device.")
+            }
+            return CLIReply(session: session.cliSession)
+        } catch let error as CLIError {
+            return .failure(error.code, error.message)
+        } catch {
+            return .failure("connection_error", error.localizedDescription)
+        }
+    }
+
+    private func cliLogin(_ mac: ManagedMac) async throws -> SSHLogin {
+        guard mac.validSSH else {
+            throw CLIError(code: "ssh_not_configured", message: "Set the device’s SSH account and port in Remote Window.")
+        }
+        guard let ssh = try await fleet.cliSSHLogin(mac) else {
+            throw CLIError(code: "ssh_auth_required", message: "Sign in to SSH for this device in Remote Window, or configure a trusted SSH key.")
+        }
+        return ssh
+    }
+
+    private func cliDevice(_ selector: String?) throws -> ManagedMac {
+        guard let selector, !selector.isEmpty else { throw CLIError(code: "invalid_arguments", message: "A saved device is required.") }
+        let devices = fleet.cliDevices
+        if let id = UUID(uuidString: selector), let mac = devices.first(where: { $0.id == id }) { return mac }
+        let matches = devices.filter {
+            remoteDeviceKey($0.host) == remoteDeviceKey(selector) || $0.label.caseInsensitiveCompare(selector) == .orderedSame
+        }
+        guard matches.count <= 1 else { throw CLIError(code: "ambiguous_device", message: "Use the device ID from rdp devices.") }
+        guard let mac = matches.first, mac.validHost else {
+            throw CLIError(code: "device_not_found", message: "No matching saved device. Use rdp devices.")
+        }
+        return mac
+    }
+
+    private func cliConnection(_ request: CLIRequest, key: String) throws -> CLISession? {
+        guard request.expires > Date() else { throw CLIError(code: "timeout", message: "The CLI request expired.") }
+        guard listing?.host != key, !pendingSSHWindows.contains(key),
+              !observations.values.contains(where: { $0.isViewing(key) }) else {
+            throw CLIError(code: "connection_busy", message: "This device is being opened or is in the observation grid.")
+        }
+        guard let current = sessions[key], request.replace != true else { return nil }
+        let state = current.cliSession
+        guard state.window == request.window, state.state != "disconnected",
+              request.observe != true || state.observing,
+              request.high != true || state.quality == WindowCaptureQuality.high.rawValue else {
+            throw CLIError(code: "session_exists", message: "This device already has a session. Use --replace to switch it.")
+        }
+        current.show()
+        return state
+    }
+}
+
 private struct WindowHostRejection: LocalizedError {
     let message: String
     var errorDescription: String? { localized(message) }
@@ -419,6 +575,8 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     private var observing: Bool
     private var inputReady = false
     private var clipboard: String?
+    private var clipboardRevision: UInt64 = 0
+    private var cliClipboardPending = false
     private var windowClipboard = false
     private var chatAvailable = false
     private var chat: SessionChat?
@@ -439,8 +597,13 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     private var resizeTask: Task<Void, Never>?
     private var resizeTimeout: Task<Void, Never>?
     private var requestedSize: CGSize?
+    private var windowCodec: String?
     private var appsShortcut: Task<Void, Never>?
     private var receivedFrame = false
+    private let cliSessionID = UUID()
+    private var latestFrameAt: Double?
+    private var connectionFailure: String?
+    private var connectionEnded = false
     private var closed = false
     private var connectionID = UUID()
     private var connectionTask: Task<Void, Never>?
@@ -489,6 +652,8 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     }
 
     private func connect() {
+        connectionEnded = false
+        connectionFailure = nil
         connectionID = UUID()
         let id = connectionID
         let wire = self.wire
@@ -497,6 +662,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         continuousConfirmed = false
         cursorReceived = false
         resizeFailure = nil
+        windowCodec = nil
         display.setPointerShape(nil)
         display.onFrameDrawn = { [weak self, weak statistics] in
             if self?.connectionID == id && self?.inputReady == true { statistics?.recordDraw() }
@@ -542,7 +708,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
                     sessionChat().received(text)
                 }, windowCodec: { [weak self] codec in
                     guard let self, connectionID == id, !closed else { return }
-                    setWindowSubtitle(codec)
+                    windowCodec = codec
                 }, desktopLayout: { [weak self] layout in
                     guard let self, connectionID == id, !closed else { return }
                     updateDesktopLayout(layout)
@@ -572,6 +738,90 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     }
 
     func close() { window.close() }
+
+    var cliSession: CLISession {
+        let frame = display.frameImage
+        let state = connectionEnded ? "disconnected" : inputReady && !awaitingFrame ? "connected" :
+            receivedFrame ? "reconnecting" : "connecting"
+        return CLISession(host: host, mode: target == nil ? "desktop" : "window", state: state, observing: observing,
+                          title: window.title, window: target?.id, width: frame?.width, height: frame?.height,
+                          codec: windowCodec, quality: target == nil ? nil : video.quality.rawValue,
+                          id: cliSessionID, failure: connectionFailure, frameAt: latestFrameAt)
+    }
+
+    func handleCLI(_ request: CLIRequest) async throws -> CLIReply {
+        if let expected = request.sessionID, expected != cliSessionID {
+            throw CLIError(code: "session_changed", message: "The device’s session changed. Refresh status and the screenshot.")
+        }
+        if request.command == .status { return CLIReply(session: cliSession) }
+        guard request.expires > Date(), inputReady, !awaitingFrame, !closed, let frame = display.frameImage else {
+            throw CLIError(code: "not_connected", message: connectionFailure ?? "Wait for the session’s first frame.")
+        }
+        if request.command == .screenshot {
+            let state = cliSession
+            let image = try await Task.detached { try CLIInput.png(frame.image) }.value
+            return CLIReply(session: state, image: image)
+        }
+        if request.command == .clipboardGet { return CLIReply(text: try await cliClipboardText()) }
+        guard !observing else { throw CLIError(code: "view_only", message: "Enable control in Remote Window first.") }
+        if request.command == .clipboardSet {
+            guard let text = request.value, text.utf8.count <= CLIInbox.textLimit else {
+                throw CLIError(code: "invalid_arguments", message: "Provide UTF-8 clipboard text of at most 16 KiB.")
+            }
+            try await wire.send(clipboardPacket(text))
+        } else {
+            guard !display.hasHeldInput else {
+                throw CLIError(code: "input_busy", message: "Wait for local keys and mouse buttons to be released.")
+            }
+            try await wire.send(CLIInput.packet(for: request, frame: frame))
+        }
+        return CLIReply(sent: true)
+    }
+
+    private func cliClipboardText() async throws -> String {
+        if target == nil {
+            guard let clipboard else {
+                throw CLIError(code: "clipboard_unavailable", message: "The VNC server has not sent clipboard text.")
+            }
+            return clipboard
+        }
+        guard windowClipboard else {
+            throw CLIError(code: "clipboard_unavailable", message: "This Host does not share clipboard text.")
+        }
+        guard clipboardRequestTimeout == nil else {
+            throw CLIError(code: "clipboard_busy", message: "Remote Window is already requesting clipboard text.")
+        }
+        let revision = clipboardRevision
+        let id = connectionID
+        cliClipboardPending = true
+        defer { cliClipboardPending = false }
+        try await wire.send(Data([windowClipboardMessage, 0]))
+        for _ in 0..<25 {
+            guard connectionID == id, inputReady, !closed else {
+                throw CLIError(code: "disconnected", message: "The session disconnected while reading the clipboard.")
+            }
+            if clipboardRevision != revision, let clipboard { return clipboard }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        throw CLIError(code: "clipboard_timeout", message: "Remote Window Host did not return clipboard text.")
+    }
+
+    private func clipboardPacket(_ text: String) throws -> Data {
+        guard target == nil || windowClipboard else {
+            throw CLIError(code: "clipboard_unavailable", message: localized("远端未提供剪贴板共享。"))
+        }
+        let utf8 = target != nil
+        guard let bytes = text.data(using: utf8 ? .utf8 : .isoLatin1) else {
+            throw CLIError(code: "clipboard_encoding", message: localized("当前 VNC 连接只支持 Latin-1 文本，无法发送中文等字符。"))
+        }
+        guard bytes.count <= 1_048_576 else {
+            throw CLIError(code: "clipboard_too_large", message: localized("文字超过 1 MB，请复制较短的内容再试。"))
+        }
+        var message = utf8 ? Data([windowClipboardMessage, 1]) : Data([6, 0, 0, 0])
+        message.put(UInt32(bytes.count))
+        message.append(bytes)
+        return message
+    }
 
     func pairingCodeInFrame() async -> String? {
         guard let image = display.frameImage?.image else { return nil }
@@ -1045,18 +1295,13 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
             showToolbarFeedback(title, localized("本机剪贴板里没有文字。先复制一段文字再试。"), from: sendClipboardButton)
             return
         }
-        let utf8 = target != nil
-        guard let bytes = text.data(using: utf8 ? .utf8 : .isoLatin1) else {
-            showToolbarFeedback(title, localized("当前 VNC 连接只支持 Latin-1 文本，无法发送中文等字符。"), from: sendClipboardButton)
+        let message: Data
+        do {
+            message = try clipboardPacket(text)
+        } catch {
+            showToolbarFeedback(title, error.localizedDescription, from: sendClipboardButton)
             return
         }
-        guard bytes.count <= 1_048_576 else {
-            showToolbarFeedback(title, localized("文字超过 1 MB，请复制较短的内容再试。"), from: sendClipboardButton)
-            return
-        }
-        var message = utf8 ? Data([windowClipboardMessage, 1]) : Data([6, 0, 0, 0])
-        message.put(UInt32(bytes.count))
-        message.append(bytes)
         showToolbarFeedback(title, localized("正在发送本机剪贴板文字…"), from: sendClipboardButton)
         let id = connectionID
         Task { [weak self, wire, message] in
@@ -1074,6 +1319,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
 
     @objc private func receiveClipboard() {
         if target != nil {
+            guard !cliClipboardPending else { return }
             guard windowClipboard else {
                 showToolbarFeedback(localized("取回剪贴板"), localized("远端未提供剪贴板共享。"), from: receiveClipboardButton)
                 return
@@ -1125,9 +1371,10 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
 
     private func didReceiveClipboard(_ text: String) {
         clipboard = text
-        if target != nil {
+        clipboardRevision &+= 1
+        if target != nil, clipboardRequestTimeout != nil, !cliClipboardPending {
             let copied = !text.isEmpty && copyToLocalClipboard(text)
-            if clipboardRequestTimeout != nil && isShowingFeedback(from: receiveClipboardButton) {
+            if isShowingFeedback(from: receiveClipboardButton) {
                 let status = text.isEmpty ? localized("远端没有返回可复制的文字。") : clipboardCopyStatus(copied)
                 showToolbarFeedback(localized("取回剪贴板"), status, from: receiveClipboardButton)
             }
@@ -1191,6 +1438,8 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     }
 
     private func show(_ frame: DesktopFrame) {
+        latestFrameAt = Date().timeIntervalSince1970
+        connectionFailure = nil
         if awaitingFrame {
             awaitingFrame = false
             windowRecoveryAttempt = 0
@@ -1211,9 +1460,14 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
             receivedFrame = true
         }
         display.frameImage = frame
+        if let windowCodec {
+            let subtitle = "\(windowCodec) · \(frame.width) × \(frame.height)"
+            if subtitleLabel.stringValue != subtitle { setWindowSubtitle(subtitle) }
+        }
     }
 
     private func connectionFailed(_ error: Error) {
+        connectionFailure = error.localizedDescription
         guard target != nil, receivedFrame else { showError(error); return }
         display.releaseInput()
         inputReady = false
@@ -1251,6 +1505,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     }
 
     private func showWindowRecoveryFailure(_ error: Error) {
+        connectionEnded = true
         let alert = NSAlert()
         alert.messageText = localized("暂时无法恢复远端窗口")
         alert.informativeText = error.localizedDescription
@@ -1291,6 +1546,8 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
 
     private func showError(_ error: Error) {
         guard !closed else { return }
+        connectionEnded = true
+        connectionFailure = error.localizedDescription
         finishClipboardRequest()
         toolbarFeedback?.popover.close()
         inputReady = false

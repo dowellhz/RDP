@@ -18,8 +18,8 @@ build_app() {
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleExecutable</key><string>$executable</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>26</string>
-<key>CFBundleShortVersionString</key><string>0.2.24</string>
+<key>CFBundleVersion</key><string>32</string>
+<key>CFBundleShortVersionString</key><string>0.2.30</string>
 <key>CFBundleIconFile</key><string>AppIcon.icns</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSLocalNetworkUsageDescription</key><string>Connect to Macs on the local network and display their remote desktops.</string>
@@ -35,6 +35,16 @@ PLIST
     done
     lipo -create "build/$executable-arm64" "build/$executable-x86_64" -output "$app/Contents/MacOS/$executable"
     rm "build/$executable-arm64" "build/$executable-x86_64"
+    if [ "$executable" = RemoteWindow ]; then
+        for arch in "${architectures[@]}"; do
+            swiftc -module-cache-path build/module-cache -swift-version 5 -O -target "$arch-apple-macosx14.0" \
+                Sources/Shared/LocalCLI.swift Sources/CLI/main.swift -o "build/rdp-$arch"
+        done
+        lipo -create build/rdp-arm64 build/rdp-x86_64 -output "$app/Contents/MacOS/rdp"
+        rm build/rdp-arm64 build/rdp-x86_64
+        codesign --force --sign "${REMOTE_WINDOW_SIGN_IDENTITY:--}" "$app/Contents/MacOS/rdp"
+        ln -sfn 'Remote Window.app/Contents/MacOS/rdp' build/rdp
+    fi
     codesign --force --sign "${REMOTE_WINDOW_SIGN_IDENTITY:--}" "$app"
 }
 build_app "Remote Window" "local.remotewindow.viewer" Sources/Viewer RemoteWindow

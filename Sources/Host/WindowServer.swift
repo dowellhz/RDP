@@ -71,8 +71,12 @@ final class WindowServer {
                 guard let windowID = request.window else {
                     let list = windows.map(windowInfo).sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
                     try await wire.send(Data([0]))
+                    let console = CGSessionCopyCurrentDictionary() as? [String: Any]
+                    let locked = console?["CGSSessionScreenIsLocked"] as? Bool ??
+                        ((console?[kCGSessionOnConsoleKey as String] as? Bool) == true ? false : nil)
                     try await wire.sendJSON(WindowList(windows: list, control: AXIsProcessTrusted(),
-                                                       videoSettingsAvailable: true, highResolutionAvailable: true))
+                                                       videoSettingsAvailable: true, highResolutionAvailable: true,
+                                                       screenLocked: locked))
                     return
                 }
                 guard let window = windows.first(where: {

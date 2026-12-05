@@ -155,7 +155,7 @@ func shellQuoted(_ text: String) -> String {
 }
 
 enum RemoteAdmin {
-    static func run(_ plan: AdminPlan, on mac: ManagedMac, login: SSHLogin = .key) async -> TaskResult {
+    static func run(_ plan: AdminPlan, on mac: ManagedMac, login: SSHLogin = .key, timeout: Int = 900) async -> TaskResult {
         do {
             try plan.validate()
             if plan.action == .check { return try await diagnose(mac) }
@@ -166,7 +166,7 @@ enum RemoteAdmin {
             if plan.action == .upload || plan.action == .download || plan.action == .install {
                 result = try await transfer(plan, mac: mac, login: login)
             } else {
-                result = try await ssh(mac, login: login, command: try remoteCommand(plan))
+                result = try await ssh(mac, login: login, command: try remoteCommand(plan), timeout: timeout)
             }
             let succeeded = result.code == 0
             var output = result.output
@@ -199,14 +199,22 @@ enum RemoteAdmin {
 
     private static func diagnose(_ mac: ManagedMac) async throws -> TaskResult {
         guard mac.validHost else { throw RemoteError(localized("主机地址无效。")) }
+        let (screen, admin) = await connectionPorts(mac)
+        return TaskResult(deviceID: mac.id, host: mac.label, succeeded: screen.reachable || admin.reachable,
+                          output: localized("VNC %1$@ · %2$@\nSSH %3$@ · %4$@",
+                                            String(screen.port), screen.detail, String(admin.port), admin.detail))
+    }
+
+    static func connectionPorts(_ mac: ManagedMac) async -> (CLIPort, CLIPort) {
         async let vnc = probe(host: mac.host, port: mac.vncPort)
         async let ssh = probe(host: mac.host, port: mac.sshPort)
         let (screen, admin) = await (vnc, ssh)
-        return TaskResult(deviceID: mac.id, host: mac.label, succeeded: screen.open || admin.open,
-                          output: localized("VNC %1$@ · %2$@\nSSH %3$@ · %4$@", String(describing: mac.vncPort), String(describing: screen.info), String(describing: mac.sshPort), String(describing: admin.info)))
+        return (CLIPort(service: "vnc", port: mac.vncPort, reachable: screen.open, detail: screen.info),
+                CLIPort(service: "ssh", port: mac.sshPort, reachable: admin.open, detail: admin.info))
     }
 
     private static func probe(host: String, port: UInt16) async -> (open: Bool, info: String) {
+        guard port > 0 else { return (false, "Invalid port") }
         let wire = Wire(host: host, port: port)
         let elapsed = ContinuousClock.now
         let stream = AsyncStream.makeStream(of: (Bool, String).self, bufferingPolicy: .bufferingOldest(1))
@@ -301,6 +309,67 @@ enum RemoteAdmin {
                           timeout: timeout)
     }
 
+    static func transferCLIFile(_ request: CLIRequest, mac: ManagedMac, login: SSHLogin) async throws -> String? {
+        guard let id = request.transfer, let path = request.value, path.hasPrefix("/"),
+              path.utf8.count <= 4096, !path.contains(where: { $0.isNewline || $0 == "\0" }) else {
+            throw CLIError(code: "invalid_transfer", message: "A valid absolute remote path is required.")
+        }
+        let directory = try CLIInbox.transferDirectory(id)
+        let host = mac.host.contains(":") ? "[\(mac.host)]" : mac.host
+        let remote = "\(mac.sshUser)@\(host):"
+        let arguments = login.options + ["-P", String(mac.sshPort), "--"]
+        func copy(_ paths: [String]) async throws {
+            let result = try await process("/usr/bin/scp", arguments + paths, timeout: 85)
+            guard result.code == 0 else { throw CLIError(code: "transfer_failed", message: result.output) }
+        }
+
+        if request.command == .download {
+            let file = directory.appendingPathComponent("download")
+            try await copy([remote + scpLiteral(path), file.path])
+            guard CLIInbox.regularFile(file) else {
+                throw CLIError(code: "invalid_transfer", message: "The remote path did not produce a regular file.")
+            }
+            return nil
+        }
+        guard let name = request.fileName, !name.isEmpty, name != ".", name != "..",
+              !name.contains("/"), !name.contains(where: { $0.isNewline || $0 == "\0" }) else {
+            throw CLIError(code: "invalid_transfer", message: "A regular local file with a valid name is required.")
+        }
+        let source = directory.appendingPathComponent(name)
+        guard CLIInbox.regularFile(source) else {
+            throw CLIError(code: "invalid_transfer", message: "The staged upload file is unavailable.")
+        }
+        let prefix = path + (path.hasSuffix("/") ? "" : "/") + ".remote-window-upload."
+        let prepared = try await ssh(mac, login: login, command: "/usr/bin/mktemp -d \(shellQuoted(prefix + "XXXXXXXXXX"))", timeout: 8)
+        let staging = prepared.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let suffix = staging.dropFirst(prefix.count)
+        guard prepared.code == 0, staging.hasPrefix(prefix), suffix.count == 10,
+              suffix.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
+            throw CLIError(code: "transfer_failed", message: "Could not stage an upload in the remote directory. \(prepared.output)")
+        }
+        let uploaded = staging + "/" + name
+        let clean = "/bin/rm -f \(shellQuoted(uploaded)); /bin/rmdir \(shellQuoted(staging))"
+        do {
+            try await copy([source.path, remote + staging + "/"])
+            let result = try await ssh(mac, login: login, command: """
+                trap \(shellQuoted(clean)) EXIT
+                /bin/ln \(shellQuoted(uploaded)) \(shellQuoted(path))
+                """, timeout: 8)
+            guard result.code == 0 else { throw CLIError(code: "transfer_failed", message: result.output) }
+        } catch {
+            _ = try? await ssh(mac, login: login, command: clean, timeout: 6)
+            throw error
+        }
+        return path + (path.hasSuffix("/") ? "" : "/") + name
+    }
+
+    private static func scpLiteral(_ path: String) -> String {
+        path.reduce(into: "") { escaped, character in
+            if "\\*?[]".contains(character) { escaped.append("\\") }
+            escaped.append(character)
+        }
+    }
+
     private static func transfer(_ plan: AdminPlan, mac: ManagedMac, login: SSHLogin) async throws -> CommandResult {
         guard let local = plan.localPath else { throw RemoteError(localized("缺少本地路径。")) }
         let host = mac.host.contains(":") ? "[\(mac.host)]" : mac.host
@@ -318,10 +387,7 @@ enum RemoteAdmin {
             let deviceFolder = URL(fileURLWithPath: local, isDirectory: true)
                 .appendingPathComponent(mac.id.uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: deviceFolder, withIntermediateDirectories: true)
-            let literal = plan.argument.reduce(into: "") { path, character in
-                if "\\*?[]".contains(character) { path.append("\\") }
-                path.append(character)
-            }
+            let literal = scpLiteral(plan.argument)
             let result = try await process("/usr/bin/scp", base + [remote + literal, deviceFolder.path])
             return CommandResult(code: result.code, output: result.output + localized("\n本地目录：%1$@", String(describing: deviceFolder.path)))
         default:

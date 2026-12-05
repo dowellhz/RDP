@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import Security
 
 struct DesktopEndpoint: Equatable, Sendable {
@@ -22,13 +23,18 @@ actor DesktopCredentials {
         let password: String
     }
 
-    func read(for endpoint: DesktopEndpoint) throws -> DesktopLogin? {
+    func read(for endpoint: DesktopEndpoint, allowInteraction: Bool = true) throws -> DesktopLogin? {
         var query = match(endpoint)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
+        if !allowInteraction {
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            query[kSecUseAuthenticationContext as String] = context
+        }
         var value: CFTypeRef?
         let result = SecItemCopyMatching(query as CFDictionary, &value)
-        if result == errSecItemNotFound { return nil }
+        if result == errSecItemNotFound || (!allowInteraction && result == errSecInteractionNotAllowed) { return nil }
         try check(result)
         guard let data = value as? Data else { throw RemoteError(localized("钥匙串返回了无效的登录资料。")) }
         let stored = try JSONDecoder().decode(StoredLogin.self, from: data)

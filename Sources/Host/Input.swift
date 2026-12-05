@@ -4,8 +4,8 @@ import ApplicationServices
 final class WindowInput {
     private let id: CGWindowID
     private let pid: pid_t
+    private let systemAccessibility = AXUIElementCreateSystemWide()
     private var frame = CGRect.zero
-    private var title = ""
     private var width = 0
     private var height = 0
     private var heldButtons: UInt8 = 0
@@ -20,9 +20,8 @@ final class WindowInput {
         self.pid = pid
     }
 
-    func setFrame(_ frame: CGRect, title: String, width: Int, height: Int) {
+    func setFrame(_ frame: CGRect, width: Int, height: Int) {
         self.frame = frame
-        self.title = title
         self.width = width
         self.height = height
     }
@@ -66,17 +65,43 @@ final class WindowInput {
         return CGRect(origin: origin, size: dimensions)
     }
 
+    private func targetWindow(in app: AXUIElement) -> AXUIElement? {
+        guard let current = (CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]])?.first,
+              current[kCGWindowOwnerPID as String] as? pid_t == pid,
+              current[kCGWindowIsOnscreen as String] as? Bool == true,
+              let bounds = current[kCGWindowBounds as String] as? [String: CGFloat],
+              let currentFrame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+              let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
+        var matches = windows.filter { element in
+            guard let rect = geometry(element),
+                  abs(rect.minX - currentFrame.minX) <= 4, abs(rect.minY - currentFrame.minY) <= 4,
+                  abs(rect.width - currentFrame.width) <= 4, abs(rect.height - currentFrame.height) <= 4 else { return false }
+            return true
+        }
+        if matches.count > 1, let title = current[kCGWindowName as String] as? String, !title.isEmpty {
+            matches = matches.filter { (attribute($0, kAXTitleAttribute) as? String) == title }
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    private func pointerHitsTarget(_ point: CGPoint) -> Bool {
+        if windowsAtPoint(point) == id { return true }
+
+        // A system overlay can cover a point in the window list without receiving mouse input there.
+        var element: AXUIElement?
+        var owner: pid_t = 0
+        guard AXUIElementCopyElementAtPosition(systemAccessibility, Float(point.x), Float(point.y), &element) == .success,
+              let element, AXUIElementGetPid(element, &owner) == .success, owner == pid,
+              let window = targetWindow(in: AXUIElementCreateApplication(pid)) else { return false }
+        if CFEqual(element, window) { return true }
+        guard let hitWindow = attribute(element, kAXWindowAttribute) else { return false }
+        return CFEqual(hitWindow, window)
+    }
+
     private func focusWindow() -> Bool {
         guard AXIsProcessTrusted(), let application = NSRunningApplication(processIdentifier: pid) else { return false }
         let app = AXUIElementCreateApplication(pid)
-        guard let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] else { return false }
-        let matches = windows.filter { element in
-            guard let rect = geometry(element),
-                  abs(rect.minX - frame.minX) <= 4, abs(rect.minY - frame.minY) <= 4,
-                  abs(rect.width - frame.width) <= 4, abs(rect.height - frame.height) <= 4 else { return false }
-            return title.isEmpty || (attribute(element, kAXTitleAttribute) as? String) == title
-        }
-        guard matches.count == 1, let window = matches.first else { return false }
+        guard let window = targetWindow(in: app) else { return false }
         if let focused = attribute(app, kAXFocusedWindowAttribute),
            application.isActive && CFEqual(focused, window) { return true }
         application.activate(options: [])
@@ -94,12 +119,18 @@ final class WindowInput {
         let buttons = mask & 7
         let pressed = buttons & ~heldButtons
         let released = heldButtons & ~buttons
+        if heldButtons == 0 && !pointerHitsTarget(point) {
+            guard pressed != 0 || mask & 24 != 0 else { return }
+            _ = focusWindow()
+            guard pointerHitsTarget(point) else { return }
+        }
+
+        // Deliver mouse events at the same position as the remote system cursor.
+        _ = CGWarpMouseCursorPosition(point)
         if released != 0 {
             postButtons(released, down: false, at: point)
             heldButtons &= ~released
         }
-        if (pressed != 0 || mask & 24 != 0) && !focusWindow() { return }
-        guard heldButtons != 0 || windowsAtPoint(point) == id else { return }
 
         if pressed != 0 {
             if let click = lastClick, Date().timeIntervalSince(click.0) <= NSEvent.doubleClickInterval,

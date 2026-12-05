@@ -76,6 +76,50 @@ open "build/Remote Window.app"
 
 The universal client and Host apps are placed in `build/`. The build uses ad-hoc signing by default. Set `REMOTE_WINDOW_SIGN_IDENTITY` to use your own signing identity. macOS may ask you to grant Host permissions again after rebuilding or changing the signing identity.
 
+## CLI
+
+Run `./build/rdp` after building. The installed CLI is at `/Applications/Remote Window.app/Contents/MacOS/rdp`. It controls the Remote Window client for the same macOS user and attempts to launch the app when needed. Open the client manually if an agent’s sandbox restricts launching GUI apps.
+
+```sh
+./build/rdp devices
+./build/rdp sessions
+./build/rdp windows DEVICE
+./build/rdp desktop DEVICE --observe
+./build/rdp window DEVICE WINDOW_ID --high
+./build/rdp status DEVICE
+./build/rdp close DEVICE
+```
+
+Use the device ID, exact hostname, or exact device name reported by `devices`. Get single-window IDs from `windows`. Window commands require an active share in Host and a trusted SSH key or an active SSH login from the client. Desktop commands use a saved Keychain login. CLI arguments and responses contain no passwords or pairing codes.
+
+Each command writes one JSON response to stdout. Success returns `ok: true` and exit status 0. A failure includes `ok: false`, `error.code`, and `error.message`. Status 2 indicates invalid arguments, and status 1 indicates other failures. Opening a session returns its current state. Poll `sessions` until the state becomes `connected`. Existing connections are reused by default. Use `--replace` to switch or change the device’s session, or `--observe` for a view-only session.
+
+Use `wait` to wait for the first frame and `screenshot` to save the latest decoded frame as a PNG. The session’s `frameAt` is the Unix time when the client received that frame. Pointer coordinates are pixels from the top-left of the frame. A screenshot or input command can use `--session ID` to bind the operation to the session returned by `status` or `wait`. If the session has changed, the command returns an error.
+
+```sh
+./build/rdp wait DEVICE 20
+./build/rdp screenshot DEVICE frame.png --session SESSION_ID
+./build/rdp click DEVICE 220 120 left --session SESSION_ID
+./build/rdp scroll DEVICE 220 120 -3 --session SESSION_ID
+printf '%s' 'Hello' | ./build/rdp text DEVICE --session SESSION_ID
+./build/rdp key DEVICE Return --session SESSION_ID
+./build/rdp key DEVICE a command --session SESSION_ID
+./build/rdp clipboard-get DEVICE
+printf '%s' 'Clipboard text' | ./build/rdp clipboard-set DEVICE
+```
+
+Input and clipboard writes require a control session. A response with `sent: true` means the event was written to the connection. Use another screenshot to verify the application’s response. Text input and clipboard writes read up to 16 KiB of UTF-8 from stdin. Send Return and Tab separately with `key`. Full-desktop clipboard reads use the latest text supplied by the VNC server. With a compatible Host, `windows` includes `screenLocked` when the lock state is available.
+
+```sh
+./build/rdp diagnose DEVICE
+./build/rdp tasks DEVICE
+./build/rdp report DEVICE inventory
+./build/rdp upload DEVICE ./notes.txt /Users/remote/Downloads
+./build/rdp download DEVICE /Users/remote/Downloads/notes.txt ./received.txt
+```
+
+`diagnose` checks the VNC and SSH ports separately. `tasks` lists the device’s task history. `report` accepts `check`, `inventory`, `software`, `usage`, `storage`, and `network`. SSH transfers operate on one regular file at a time and fail if the destination already exists.
+
 ## License
 
 [MIT](LICENSE)

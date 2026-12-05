@@ -48,8 +48,11 @@ class RemoteDisplay: NSView {
     private var scrollRemainder: CGFloat = 0
     private var tracking: NSTrackingArea?
 
+    var hasHeldInput: Bool { buttons != 0 || !keys.isEmpty || !modifierDown.isEmpty }
+
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
+    var alignsFitToPixels: Bool { false }
 
     private var imageSize: CGSize {
         guard let frameImage else { return .zero }
@@ -64,11 +67,29 @@ class RemoteDisplay: NSView {
         return CGSize(width: width * scale, height: height * scale)
     }
 
-    var imageRect: CGRect {
+    var imageRect: CGRect { imageViewport.rect }
+
+    var imageViewport: (rect: CGRect, interpolates: Bool) {
         let size = imageSize
         let offset = clamped(pan)
-        return CGRect(x: (bounds.width - size.width) / 2 + offset.x,
-                      y: (bounds.height - size.height) / 2 + offset.y, width: size.width, height: size.height)
+        let rect = CGRect(x: (bounds.width - size.width) / 2 + offset.x,
+                          y: (bounds.height - size.height) / 2 + offset.y,
+                          width: size.width, height: size.height)
+        let interpolates = zoom == .fit
+        guard let frameImage, window != nil, !interpolates || alignsFitToPixels else { return (rect, interpolates) }
+
+        let backingRect = convertToBacking(rect)
+        let scale = (backingRect.width / CGFloat(frameImage.width)).rounded()
+        let width = CGFloat(frameImage.width) * scale
+        let height = CGFloat(frameImage.height) * scale
+        guard scale >= 1, abs(backingRect.width - width) <= 1, abs(backingRect.height - height) <= 1 else {
+            return (rect, interpolates)
+        }
+        // A one-pixel tolerance accounts for the viewport rounding a fitted frame.
+        let aligned = CGRect(x: (backingRect.midX - width / 2).rounded(),
+                             y: (backingRect.midY - height / 2).rounded(),
+                             width: width, height: height)
+        return (convertFromBacking(aligned), false)
     }
 
     private func clamped(_ offset: CGPoint) -> CGPoint {
@@ -110,9 +131,10 @@ class RemoteDisplay: NSView {
         NSColor.black.setFill()
         dirtyRect.fill()
         if let frameImage {
+            let viewport = imageViewport
             NSImage(cgImage: frameImage.image, size: NSSize(width: frameImage.width, height: frameImage.height))
-                .draw(in: imageRect, from: .zero, operation: .copy, fraction: 1, respectFlipped: true,
-                      hints: zoom == .fit ? nil : [.interpolation: NSNumber(value: NSImageInterpolation.none.rawValue)])
+                .draw(in: viewport.rect, from: .zero, operation: .copy, fraction: 1, respectFlipped: true,
+                      hints: viewport.interpolates ? nil : [.interpolation: NSNumber(value: NSImageInterpolation.none.rawValue)])
             if frameNeedsDraw {
                 frameNeedsDraw = false
                 onFrameDrawn?()
@@ -242,10 +264,10 @@ class RemoteDisplay: NSView {
         if let symbol = specialKeys[event.keyCode] { return [symbol] }
         let isShortcut = !event.modifierFlags.intersection([.command, .control]).isEmpty
         let text = isShortcut ? event.charactersIgnoringModifiers : event.characters
-        return textSymbols(text ?? "")
+        return Self.textSymbols(text ?? "")
     }
 
-    private func textSymbols(_ text: String) -> [UInt32] {
+    nonisolated static func textSymbols(_ text: String) -> [UInt32] {
         text.unicodeScalars.compactMap { scalar in
             switch scalar.value {
             case 0x20...0x7e, 0xa0...0xff: return scalar.value
@@ -257,7 +279,7 @@ class RemoteDisplay: NSView {
 
     func sendCommittedText(_ text: String) {
         guard let send else { return }
-        let symbols = textSymbols(text)
+        let symbols = Self.textSymbols(text)
         guard !symbols.isEmpty else { return }
         let modifiers = modifierDown.compactMap { modifierKeys[$0] }
         var message = Data()

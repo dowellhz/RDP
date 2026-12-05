@@ -73,6 +73,23 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
 
     func show() { window.makeKeyAndOrderFront(nil) }
 
+    var cliDevices: [ManagedMac] { data.devices }
+
+    func cliTasks(for mac: ManagedMac) -> [CLITask] {
+        data.jobs.reversed().compactMap { job in
+            guard job.devices.contains(where: { $0.id == mac.id }) else { return nil }
+            let result = job.results.first { $0.deviceID == mac.id }
+            let state = job.finished != nil ? (job.started == nil ? "canceled" : "finished") :
+                (job.started == nil ? "pending" : "running")
+            return CLITask(id: job.id, action: job.plan.action.rawValue, state: state,
+                           scheduledAt: Int64(job.scheduled.timeIntervalSince1970), succeeded: result?.succeeded)
+        }
+    }
+
+    func cliSSHLogin(_ mac: ManagedMac) async throws -> SSHLogin? {
+        try await sshLogin.reusableLogin(to: mac)
+    }
+
     private var fileURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Remote Window", isDirectory: true)

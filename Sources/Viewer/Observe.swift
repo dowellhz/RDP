@@ -59,6 +59,16 @@ final class ObserveGrid: NSObject, NSWindowDelegate {
         tiles.keys.contains { remoteDeviceKey(targets[$0].0.host) == host }
     }
 
+    var cliSessions: [CLISession] {
+        tiles.map { index, tile in
+            let mac = targets[index].0
+            let frame = tile.display.frameImage
+            let state = tile.status.toolTip != nil ? "disconnected" : frame == nil ? "connecting" : "connected"
+            return CLISession(host: mac.host, mode: "observe_grid", state: state, observing: true,
+                              title: mac.label, width: frame?.width, height: frame?.height)
+        }
+    }
+
     private func makeTile(index: Int) -> NSView {
         let (mac, login) = targets[index]
         let wire = Wire(host: mac.host, port: mac.vncPort)

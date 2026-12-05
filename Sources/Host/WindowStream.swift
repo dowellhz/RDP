@@ -68,7 +68,7 @@ private func streamUntilResize(_ capture: WindowCapture, bitrateKbps: Int?, to w
                    SCContentFilter(desktopIndependentWindow: current).pointPixelScale != pointPixelScale {
                     throw WindowResized()
                 }
-                capture.input.setFrame(current.frame, title: current.title ?? "", width: width, height: height)
+                capture.input.setFrame(current.frame, width: width, height: height)
             } catch is CancellationError { return }
             catch {
                 output.frames.continuation.finish(throwing: error)
@@ -89,7 +89,7 @@ private func streamUntilResize(_ capture: WindowCapture, bitrateKbps: Int?, to w
                 startup.cancel()
                 if first {
                     guard packet.parameters != nil else { throw RemoteError(localized("窗口视频未收到关键帧。")) }
-                    capture.input.setFrame(window.frame, title: window.title ?? "", width: width, height: height)
+                    capture.input.setFrame(window.frame, width: width, height: height)
                     first = false
                 }
                 try Task.checkCancellation()

@@ -1,6 +1,8 @@
 import AppKit
 
 final class WindowTextDisplay: RemoteDisplay, NSTextInputClient {
+    override var alignsFitToPixels: Bool { true }
+
     var usesLocalInput = true {
         didSet {
             if !usesLocalInput { cancelComposition() }

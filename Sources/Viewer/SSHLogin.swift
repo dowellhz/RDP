@@ -111,8 +111,25 @@ final class SSHLoginManager {
     private var attempts: [String: Task<SSHLogin?, Error>] = [:]
     private var lastAttempt: Task<SSHLogin?, Error>?
 
+    private func connectionKey(_ mac: ManagedMac) -> String {
+        mac.sshUser + "@" + DesktopEndpoint(host: mac.host, port: mac.sshPort).keychainAccount
+    }
+
+    func reusableLogin(to mac: ManagedMac) async throws -> SSHLogin? {
+        let key = connectionKey(mac)
+        if let connection = connections[key], await connection.isAvailable() {
+            return SSHLogin(connection: connection)
+        }
+        let result = try await RemoteAdmin.checkSSHLogin(mac)
+        if result.code == 0 { return .key }
+        if let detail = RemoteAdmin.sshFailureExplanation(mac, output: result.output) {
+            throw CLIError(code: "ssh_unavailable", message: detail)
+        }
+        return nil
+    }
+
     func login(to mac: ManagedMac) async throws -> SSHLogin? {
-        let key = mac.sshUser + "@" + DesktopEndpoint(host: mac.host, port: mac.sshPort).keychainAccount
+        let key = connectionKey(mac)
         if let attempt = attempts[key] { return try await attempt.value }
         let previous = lastAttempt
         let attempt = Task<SSHLogin?, Error> {

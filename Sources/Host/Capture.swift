@@ -69,7 +69,7 @@ final class WindowCapture {
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let configuration = windowConfiguration(for: filter, quality: quality)
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
-        input.setFrame(window.frame, title: window.title ?? "", width: image.width, height: image.height)
+        input.setFrame(window.frame, width: image.width, height: image.height)
         return CapturedWindow(image: image)
     }
 }

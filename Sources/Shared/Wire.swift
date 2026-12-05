@@ -20,6 +20,7 @@ struct WindowList: Codable {
     let control: Bool
     var videoSettingsAvailable: Bool?
     var highResolutionAvailable: Bool?
+    var screenLocked: Bool?
 }
 
 struct HostRequest: Codable {
