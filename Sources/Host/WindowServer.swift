@@ -182,7 +182,8 @@ final class WindowServer {
                             guard !Task.isCancelled else { return }
                             videoLog.notice("H.264 fallback: \(error.localizedDescription, privacy: .public)")
                             videoTask = nil
-                            try? await wire.send(Data([windowVideoMessage, 0]))
+                            do { try await wire.send(Data([windowVideoMessage, 0])) }
+                            catch { wire.cancel() }
                         }
                     }
                     continue

@@ -9,6 +9,9 @@ import VideoToolbox
 @main
 struct WindowVideoCheck {
     static func main() async throws {
+        try await checkDesktopUpdates()
+        try await checkDesktopRequestTiming()
+        if CommandLine.arguments.dropFirst().first == "--desktop-only" { return }
         let width = 960
         let height = 540
         let count = 120
@@ -145,6 +148,138 @@ struct WindowVideoCheck {
         print("RFB push, decoder failure feedback, and JPEG fallback passed.")
     }
 
+    @MainActor
+    static func checkDesktopUpdates() async throws {
+        var transcript = rfbVersion
+        transcript.append(contentsOf: [1, 1, 0, 0, 0, 0])
+        transcript.put(UInt16(4))
+        transcript.put(UInt16(4))
+        transcript.append(pixelFormat)
+        transcript.put(UInt32(0))
+
+        func rectangle(x: UInt16, y: UInt16, width: UInt16, height: UInt16, encoding: Int32) {
+            transcript.append(contentsOf: [0, 0, 0, 1])
+            transcript.put(x)
+            transcript.put(y)
+            transcript.put(width)
+            transcript.put(height)
+            transcript.put(encoding)
+        }
+        rectangle(x: 0, y: 0, width: 4, height: 4, encoding: 0)
+        for value in UInt8(1)...16 { transcript.append(contentsOf: [value, 0, 0, 0]) }
+        rectangle(x: 0, y: 1, width: 4, height: 3, encoding: 1)
+        transcript.append(contentsOf: [0, 0, 0, 0])
+        rectangle(x: 0, y: 0, width: 4, height: 3, encoding: 1)
+        transcript.append(contentsOf: [0, 0, 0, 1])
+        rectangle(x: 1, y: 2, width: 2, height: 1, encoding: 0)
+        transcript.append(contentsOf: [33, 0, 0, 0, 44, 0, 0, 0])
+        // Both rectangles use the same zlib stream with sync flushes.
+        rectangle(x: 0, y: 3, width: 2, height: 1, encoding: 6)
+        transcript.put(UInt32(15))
+        transcript.append(contentsOf: [120, 156, 50, 103, 96, 96, 112, 2, 98, 0, 0, 0, 0, 255, 255])
+        rectangle(x: 2, y: 3, width: 2, height: 1, encoding: 6)
+        transcript.put(UInt32(11))
+        transcript.append(contentsOf: [242, 5, 226, 8, 32, 6, 0, 0, 0, 255, 255])
+
+        let expected: [[UInt8]] = [
+            Array(1...16),
+            [1, 2, 3, 4] + Array(1...12),
+            Array(1...12) + [9, 10, 11, 12],
+            Array(1...9) + [33, 44, 12, 9, 10, 11, 12],
+            Array(1...9) + [33, 44, 12, 55, 66, 11, 12],
+            Array(1...9) + [33, 44, 12, 55, 66, 77, 88]
+        ]
+        let damage: [CGRect?] = [nil, CGRect(x: 0, y: 1, width: 4, height: 3),
+                                 CGRect(x: 0, y: 0, width: 4, height: 3), CGRect(x: 1, y: 2, width: 2, height: 1),
+                                 CGRect(x: 0, y: 3, width: 2, height: 1), CGRect(x: 2, y: 3, width: 2, height: 1)]
+        func matches(_ frame: DesktopFrame, index: Int) -> Bool {
+            guard expected.indices.contains(index), frame.changedPixels == damage[index],
+                  let source = frame.image.dataProvider?.data else { return false }
+            let bytes = source as Data
+            return stride(from: 0, to: bytes.count, by: 4).map { bytes[$0] } == expected[index]
+        }
+        for keepAllFrames in [false, true] {
+            var retained: [DesktopFrame] = []
+            var index = 0
+            var valid = true
+            do {
+                try await RFBClient(wire: VideoFixture(transcript)).run(password: "", windowHost: false) { _ in
+                } frame: { frame in
+                    valid = valid && matches(frame, index: index)
+                    let first = keepAllFrames ? 0 : index - retained.count
+                    for (offset, earlier) in retained.enumerated() {
+                        valid = valid && matches(earlier, index: first + offset)
+                    }
+                    if !keepAllFrames { retained.removeAll(keepingCapacity: true) }
+                    retained.append(frame)
+                    index += 1
+                }
+            } catch is EndOfVideoFixture {}
+            guard index == expected.count, valid else {
+                throw RemoteError("VNC framebuffer pixels or damage changed incorrectly after a desktop update.")
+            }
+        }
+        print("RFB buffered reads, desktop damage, overlapping CopyRect, Zlib, and frame snapshots passed.")
+    }
+
+    @MainActor
+    static func checkDesktopRequestTiming() async throws {
+        for continuous in [false, true] {
+            var transcript = rfbVersion
+            transcript.append(contentsOf: [1, 1, 0, 0, 0, 0])
+            transcript.put(UInt16(2))
+            transcript.put(UInt16(2))
+            transcript.append(pixelFormat)
+            transcript.put(UInt32(0))
+            if continuous { transcript.append(150) }
+
+            func rectangle(width: UInt16, encoding: Int32) {
+                transcript.append(contentsOf: [0, 0, 0, 1])
+                transcript.put(UInt16(0))
+                transcript.put(UInt16(0))
+                transcript.put(width)
+                transcript.put(UInt16(2))
+                transcript.put(encoding)
+            }
+            rectangle(width: 2, encoding: 0)
+            let firstPixels = transcript.count
+            transcript.append(Data(repeating: 1, count: 16))
+            rectangle(width: 3, encoding: -223)
+            if continuous { transcript.append(150) }
+            rectangle(width: 3, encoding: 0)
+            let lastPixels = transcript.count
+            transcript.append(Data(repeating: 2, count: 24))
+
+            func request(type: UInt8 = 3, incremental: Bool, width: UInt8) -> Data {
+                Data([type, incremental ? 1 : 0, 0, 0, 0, 0, 0, width, 0, 2])
+            }
+            let full = request(incremental: false, width: 2)
+            let incremental = request(incremental: true, width: 2)
+            let resizedFull = request(incremental: false, width: 3)
+            let resizedIncremental = request(incremental: true, width: 3)
+            let enable = request(type: 150, incremental: true, width: 2)
+            let resizeStream = request(type: 150, incremental: true, width: 3)
+            let fixture = VideoFixture(transcript)
+            fixture.expectedRequests = [
+                firstPixels: continuous ? [full, enable] : [full, incremental],
+                lastPixels: continuous
+                    ? [full, enable, resizeStream, resizedFull, resizedIncremental, resizedIncremental]
+                    : [full, incremental, incremental, resizedFull, resizedIncremental]
+            ]
+            var widths: [Int] = []
+            var streaming: [Bool] = []
+            do {
+                try await RFBClient(wire: fixture).run(password: "", windowHost: false, mode: .lowLatency,
+                    continuousUpdates: { streaming.append($0) }, connected: { _ in }, frame: { widths.append($0.width) })
+            } catch is EndOfVideoFixture {}
+            guard streaming == (continuous ? [true, false] : []), widths == [2, 3],
+                  fixture.expectedRequests.isEmpty else {
+                throw RemoteError("VNC did not finish both frames with the expected update mode.")
+            }
+        }
+        print("RFB pipelined requests, resize, continuous updates, and fallback passed.")
+    }
+
     static func writePreview(_ image: CGImage, nextTo input: String) throws {
         let path = URL(fileURLWithPath: input).deletingPathExtension().appendingPathExtension("png")
         guard let destination = CGImageDestinationCreateWithURL(path as CFURL, UTType.png.identifier as CFString, 1, nil) else {
@@ -215,15 +350,27 @@ private struct EndOfVideoFixture: Error {}
 
 private final class VideoFixture: RFBTransport {
     private let bytes: Data
+    private let reader = RFBReadBuffer()
     private var offset = 0
+    private var consumed = 0
+    var expectedRequests: [Int: [Data]] = [:]
     private(set) var sent: [Data] = []
 
     init(_ bytes: Data) { self.bytes = bytes }
 
     func read(_ count: Int) async throws -> Data {
-        guard count <= bytes.count - offset else { throw EndOfVideoFixture() }
-        defer { offset += count }
-        return bytes.subdata(in: offset..<(offset + count))
+        if let expected = expectedRequests.removeValue(forKey: consumed) {
+            let requests = sent.filter { $0.count == 10 && ($0.first == 3 || $0.first == 150) }
+            guard requests == expected else { throw RemoteError("VNC sent an unexpected sequence of update requests before the pixels.") }
+        }
+        let data = try await reader.read(count) { _ in
+            let size = min(19, bytes.count - offset)
+            guard size > 0 else { throw EndOfVideoFixture() }
+            defer { offset += size }
+            return bytes.subdata(in: offset..<(offset + size))
+        }
+        consumed += count
+        return data
     }
 
     func send(_ data: Data) async throws { sent.append(data) }

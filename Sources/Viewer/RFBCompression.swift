@@ -14,7 +14,48 @@ final class RFBInflator {
 
     // RFB carries consecutive sync-flushed chunks of a single zlib stream.
     func decompress(_ bytes: Data, maximum: Int) throws -> Data {
-        guard !bytes.isEmpty, maximum > 0 else { throw invalidCompression }
+        guard maximum > 0 else { throw invalidCompression }
+        return try withInput(bytes) { state in
+            var result = Data()
+            var scratch = Data(count: min(64 * 1024, maximum + 1))
+            var done = false
+            while !done {
+                let capacity = min(scratch.count, maximum + 1 - result.count)
+                let chunk = try scratch.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+                    try inflateChunk(state, into: buffer.baseAddress!, capacity: capacity)
+                }
+                guard result.count + chunk.count <= maximum else { throw invalidCompression }
+                result.append(scratch.prefix(chunk.count))
+                done = chunk.done
+            }
+            return result
+        }
+    }
+
+    // Encoding 6 has an exact output size. Leave one extra byte to detect
+    // oversized output and let zlib consume a flush marker after the last pixel.
+    func decompress(_ bytes: Data, exactSize: Int) throws -> Data {
+        guard exactSize > 0 else { throw invalidCompression }
+        var result = Data(count: exactSize + 1)
+        let count = try withInput(bytes) { state in
+            try result.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+                var count = 0
+                while true {
+                    let chunk = try inflateChunk(state, into: buffer.baseAddress!.advanced(by: count),
+                                                 capacity: buffer.count - count)
+                    count += chunk.count
+                    guard count <= exactSize else { throw invalidCompression }
+                    if chunk.done { return count }
+                }
+            }
+        }
+        guard count == exactSize else { throw RemoteError(localized("Zlib 更新尺寸不符。")) }
+        result.count = count
+        return result
+    }
+
+    private func withInput<T>(_ bytes: Data, body: (UnsafeMutablePointer<z_stream>) throws -> T) throws -> T {
+        guard !bytes.isEmpty else { throw invalidCompression }
         let state: UnsafeMutablePointer<z_stream>
         if let stream {
             state = stream
@@ -32,33 +73,25 @@ final class RFBInflator {
         return try bytes.withUnsafeBytes { input in
             state.pointee.next_in = UnsafeMutablePointer(mutating: input.bindMemory(to: UInt8.self).baseAddress)
             state.pointee.avail_in = UInt32(bytes.count)
-            defer {
-                state.pointee.next_in = nil
-                state.pointee.next_out = nil
-            }
-            var result = Data()
-            var scratch = Data(count: min(64 * 1024, maximum + 1))
-            repeat {
-                let capacity = min(scratch.count, maximum + 1 - result.count)
-                let status = scratch.withUnsafeMutableBytes { buffer in
-                    state.pointee.next_out = buffer.bindMemory(to: UInt8.self).baseAddress
-                    state.pointee.avail_out = UInt32(capacity)
-                    let status = inflate(state, Z_SYNC_FLUSH)
-                    state.pointee.next_out = nil
-                    return status
-                }
-                let produced = capacity - Int(state.pointee.avail_out)
-                guard result.count + produced <= maximum else { throw invalidCompression }
-                result.append(contentsOf: scratch.prefix(produced))
-                if status == Z_STREAM_END {
-                    guard state.pointee.avail_in == 0, inflateReset(state) == Z_OK else { throw invalidCompression }
-                    return result
-                }
-                if status == Z_BUF_ERROR && produced == 0 && state.pointee.avail_in == 0 { return result }
-                guard status == Z_OK else { throw invalidCompression }
-                if state.pointee.avail_in == 0 && state.pointee.avail_out != 0 { return result }
-            } while true
+            defer { state.pointee.next_in = nil }
+            return try body(state)
         }
+    }
+
+    private func inflateChunk(_ state: UnsafeMutablePointer<z_stream>, into buffer: UnsafeMutableRawPointer,
+                              capacity: Int) throws -> (count: Int, done: Bool) {
+        state.pointee.next_out = buffer.assumingMemoryBound(to: UInt8.self)
+        state.pointee.avail_out = UInt32(capacity)
+        let status = inflate(state, Z_SYNC_FLUSH)
+        state.pointee.next_out = nil
+        let count = capacity - Int(state.pointee.avail_out)
+        if status == Z_STREAM_END {
+            guard state.pointee.avail_in == 0, inflateReset(state) == Z_OK else { throw invalidCompression }
+            return (count, true)
+        }
+        if status == Z_BUF_ERROR && count == 0 && state.pointee.avail_in == 0 { return (0, true) }
+        guard status == Z_OK else { throw invalidCompression }
+        return (count, state.pointee.avail_in == 0 && state.pointee.avail_out != 0)
     }
 }
 

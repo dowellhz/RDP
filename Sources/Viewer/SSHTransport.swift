@@ -13,6 +13,7 @@ final class SSHTransport: SessionTransport, @unchecked Sendable {
     private let fromRemote = Pipe()
     private let errors = Pipe()
     private let reads = DispatchQueue(label: "remote-window.ssh.read")
+    private let reader = RFBReadBuffer()
     private let writes = DispatchQueue(label: "remote-window.ssh.write")
     private let lock = NSLock()
     private let stderrFinished = DispatchSemaphore(value: 0)
@@ -67,28 +68,43 @@ final class SSHTransport: SessionTransport, @unchecked Sendable {
     }
 
     func read(_ count: Int) async throws -> Data {
+        try await reader.read(count) { minimum in
+            try await receive(upTo: max(minimum, 32 * 1024))
+        }
+    }
+
+    private func receive(upTo size: Int) async throws -> Data {
         try await withCheckedThrowingContinuation { reply in
             reads.async { [self] in
-                do {
-                    var bytes = Data()
-                    while bytes.count < count {
-                        let size = min(256 * 1024, count - bytes.count)
-                        guard let next = try fromRemote.fileHandleForReading.read(upToCount: size), !next.isEmpty else {
-                            // Let the stderr reader finish before deciding whether SSH needs a new login.
-                            _ = stderrFinished.wait(timeout: .now() + .milliseconds(300))
-                            let log = lock.withLock {
-                                String(decoding: stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                            }
-                            if log.contains(": Permission denied (") { throw SSHAuthenticationRequired() }
-                            if let guidance = RemoteAdmin.sshFailureExplanation(mac, output: log) {
-                                throw RemoteError(guidance)
-                            }
-                            throw RemoteError(log.isEmpty ? localized("SSH 通道已关闭。请检查远端 SSH 和共享服务。") : log)
-                        }
-                        bytes.append(next)
-                    }
+                let fd = fromRemote.fileHandleForReading.fileDescriptor
+                var bytes = Data(count: size)
+                // Return as soon as the pipe has bytes, including a short RFB handshake message.
+                let (count, error) = bytes.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+                    var count: Int
+                    repeat {
+                        count = Darwin.read(fd, buffer.baseAddress!, buffer.count)
+                    } while count == -1 && errno == EINTR
+                    return (count, count < 0 ? errno : 0)
+                }
+                if count > 0 {
+                    bytes.count = count
                     reply.resume(returning: bytes)
-                } catch { reply.resume(throwing: error) }
+                } else if count < 0 {
+                    reply.resume(throwing: POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO))
+                } else {
+                    // Let the stderr reader finish before deciding whether SSH needs a new login.
+                    _ = stderrFinished.wait(timeout: .now() + .milliseconds(300))
+                    let log = lock.withLock {
+                        String(decoding: stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    if log.contains(": Permission denied (") {
+                        reply.resume(throwing: SSHAuthenticationRequired())
+                    } else {
+                        let guidance = RemoteAdmin.sshFailureExplanation(mac, output: log)
+                        let fallback = log.isEmpty ? localized("SSH 通道已关闭。请检查远端 SSH 和共享服务。") : log
+                        reply.resume(throwing: RemoteError(guidance ?? fallback))
+                    }
+                }
             }
         }
     }

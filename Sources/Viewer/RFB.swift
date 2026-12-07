@@ -8,6 +8,7 @@ struct DesktopFrame {
     let image: CGImage
     let width: Int
     let height: Int
+    var changedPixels: CGRect? = nil
 }
 
 enum RFBPointerShape {
@@ -58,8 +59,33 @@ private struct Tile {
     let width: Int
     let height: Int
 
+    var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+
     func fits(width boundWidth: Int, height boundHeight: Int) -> Bool {
         width > 0 && height > 0 && x + width <= boundWidth && y + height <= boundHeight
+    }
+}
+
+private final class FrameSnapshot {
+    let bytes: UnsafeMutableRawPointer
+    let size: Int
+
+    init(size: Int) {
+        self.size = size
+        bytes = .allocate(byteCount: size, alignment: 64)
+    }
+
+    deinit { bytes.deallocate() }
+
+    func provider() -> CGDataProvider? {
+        let owner = Unmanaged.passRetained(self)
+        guard let provider = CGDataProvider(dataInfo: owner.toOpaque(), data: bytes, size: size, releaseData: { info, _, _ in
+            if let info { Unmanaged<FrameSnapshot>.fromOpaque(info).release() }
+        }) else {
+            owner.release()
+            return nil
+        }
+        return provider
     }
 }
 
@@ -67,6 +93,11 @@ private struct Framebuffer {
     var width = 0
     var height = 0
     var pixels = Data()
+    private struct SnapshotSlot {
+        var imageBytes: FrameSnapshot?
+        var pending = CGRect.null
+    }
+    private var snapshots = [SnapshotSlot(), SnapshotSlot()]
 
     mutating func resize(width: Int, height: Int) throws {
         guard width > 0, height > 0, width * height <= 24_000_000 else {
@@ -75,6 +106,7 @@ private struct Framebuffer {
         self.width = width
         self.height = height
         pixels = Data(count: width * height * 4)
+        snapshots = [SnapshotSlot(), SnapshotSlot()]
     }
 
     mutating func write(_ bytes: Data, at tile: Tile) {
@@ -83,10 +115,21 @@ private struct Framebuffer {
             return
         }
         let rowSize = tile.width * 4
-        for row in 0..<tile.height {
-            let destination = ((tile.y + row) * width + tile.x) * 4
-            let source = bytes.startIndex + row * rowSize
-            pixels.replaceSubrange(destination..<(destination + rowSize), with: bytes[source..<(source + rowSize)])
+        let stride = width * 4
+        let origin = tile.y * stride + tile.x * 4
+        pixels.withUnsafeMutableBytes { destination in
+            bytes.withUnsafeBytes { source in
+                if rowSize == stride {
+                    destination.baseAddress!.advanced(by: origin).copyMemory(
+                        from: source.baseAddress!, byteCount: rowSize * tile.height)
+                    return
+                }
+                for row in 0..<tile.height {
+                    let output = destination.baseAddress!.advanced(by: origin + row * stride)
+                    let input = source.baseAddress!.advanced(by: row * rowSize)
+                    output.copyMemory(from: input, byteCount: rowSize)
+                }
+            }
         }
     }
 
@@ -105,23 +148,69 @@ private struct Framebuffer {
             throw RemoteError(localized("远端发送了无效的拷贝区域。"))
         }
         let rowSize = tile.width * 4
-        var bytes = Data(capacity: rowSize * tile.height)
-        for row in y..<(y + tile.height) {
-            let start = (row * width + x) * 4
-            bytes.append(pixels[start..<(start + rowSize)])
+        let stride = width * 4
+        let firstRow = tile.y > y ? tile.height - 1 : 0
+        let rowStep = tile.y > y ? -1 : 1
+        pixels.withUnsafeMutableBytes { data in
+            let base = data.baseAddress!
+            if rowSize == stride {
+                memmove(base.advanced(by: tile.y * stride), base.advanced(by: y * stride), rowSize * tile.height)
+                return
+            }
+            for index in 0..<tile.height {
+                let row = firstRow + index * rowStep
+                let source = base.advanced(by: (y + row) * stride + x * 4)
+                let destination = base.advanced(by: (tile.y + row) * stride + tile.x * 4)
+                memmove(destination, source, rowSize)
+            }
         }
-        write(bytes, at: tile)
     }
 
-    func frame() throws -> DesktopFrame {
-        guard let provider = CGDataProvider(data: pixels as CFData),
+    mutating func frame(changedPixels: CGRect?, desktopDamage: CGRect?) throws -> DesktopFrame {
+        let provider = desktopDamage.flatMap { snapshotProvider(damage: $0) } ?? CGDataProvider(data: pixels as CFData)
+        guard let provider,
               let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
                 bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                 bitmapInfo: [.byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue)],
                 provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else {
             throw RemoteError(localized("无法绘制远端画面。"))
         }
-        return DesktopFrame(image: image, width: width, height: height)
+        return DesktopFrame(image: image, width: width, height: height, changedPixels: changedPixels)
+    }
+
+    private mutating func snapshotProvider(damage: CGRect) -> CGDataProvider? {
+        // Keep two reusable slots through 4K. If both images are still in use,
+        // publish an independent snapshot and keep tracking each slot's damage.
+        guard pixels.count <= 40 * 1024 * 1024 else { return nil }
+        for index in snapshots.indices {
+            snapshots[index].pending = snapshots[index].pending.union(damage)
+        }
+        guard let slot = snapshots.indices.first(where: {
+            snapshots[$0].imageBytes == nil || isKnownUniquelyReferenced(&snapshots[$0].imageBytes)
+        }) else { return nil }
+        if snapshots[slot].imageBytes == nil {
+            snapshots[slot].imageBytes = FrameSnapshot(size: pixels.count)
+            snapshots[slot].pending = CGRect(x: 0, y: 0, width: width, height: height)
+        }
+        let snapshot = snapshots[slot].imageBytes!
+        let region = snapshots[slot].pending
+        let stride = width * 4
+        let rowBytes = Int(region.width) * 4
+        let origin = Int(region.minY) * stride + Int(region.minX) * 4
+        pixels.withUnsafeBytes { bytes in
+            if rowBytes == stride {
+                snapshot.bytes.advanced(by: origin).copyMemory(
+                    from: bytes.baseAddress!.advanced(by: origin), byteCount: rowBytes * Int(region.height))
+                return
+            }
+            for row in 0..<Int(region.height) {
+                let offset = origin + row * stride
+                snapshot.bytes.advanced(by: offset).copyMemory(
+                    from: bytes.baseAddress!.advanced(by: offset), byteCount: rowBytes)
+            }
+        }
+        snapshots[slot].pending = .null
+        return snapshot.provider()
     }
 }
 
@@ -164,32 +253,49 @@ final class RFBClient {
         var displayedCodec = ""
         var triedContinuous = false
         var receivingContinuous = false
+        var needsFullDraw = true
         let videoLog = Logger(subsystem: "local.remotewindow.viewer", category: "WindowVideo")
         while !Task.isCancelled {
             defer { if let meter { statistics?.record(bytes: meter.receivedBytes) } }
             switch try await wire.byte() {
             case 0:
+                // The server has started answering the previous request. Give it
+                // the next one while this update is still arriving and decoding.
+                if !windowHost && !receivingContinuous {
+                    try await requestUpdate(incremental: true)
+                }
                 let started = meter.map { _ in DispatchTime.now().uptimeNanoseconds }
                 let readBefore = meter?.readNanoseconds ?? 0
                 let previousSize = (buffer.width, buffer.height)
                 let change = try await update(desktopLayout: desktopLayout, pointerShape: pointerShape)
-                if change.pixelsChanged, let started, let meter {
-                    let elapsed = DispatchTime.now().uptimeNanoseconds - started
-                    let readTime = meter.readNanoseconds - readBefore
-                    statistics?.recordFrame(processingNanoseconds: elapsed - min(elapsed, readTime))
-                }
+                if change.resized { needsFullDraw = true }
+                let readTime = (meter?.readNanoseconds ?? 0) - readBefore
+                let decodedAt = started.map { _ in DispatchTime.now().uptimeNanoseconds }
                 if receivingContinuous && previousSize != (buffer.width, buffer.height) {
                     try await enableContinuousUpdates()
                 }
-                if decoder == nil && !awaitingJPEG && (!receivingContinuous || change.resized) {
-                    try await requestUpdate(incremental: !change.resized)
+                if windowHost {
+                    if decoder == nil && !awaitingJPEG {
+                        try await requestUpdate(incremental: !change.resized)
+                    }
+                } else if change.resized {
+                    try await requestUpdate(incremental: false)
                 }
-                if change.pixelsChanged {
+                if !change.changedPixels.isNull {
+                    let imageStarted = decodedAt.map { _ in DispatchTime.now().uptimeNanoseconds }
+                    let image = try buffer.frame(changedPixels: needsFullDraw || windowHost ? nil : change.changedPixels,
+                                                 desktopDamage: windowHost ? nil : change.changedPixels)
+                    needsFullDraw = false
+                    if let started, let decodedAt, let imageStarted {
+                        let decoding = decodedAt - started
+                        let snapshot = DispatchTime.now().uptimeNanoseconds - imageStarted
+                        statistics?.recordFrame(processingNanoseconds: decoding - min(decoding, readTime) + snapshot)
+                    }
                     if windowHost && displayedCodec != "Tight JPEG" {
                         displayedCodec = "Tight JPEG"
                         await windowCodec?(displayedCodec)
                     }
-                    await frame(try buffer.frame())
+                    await frame(image)
                 }
             case 150 where wantsContinuous:
                 if !triedContinuous {
@@ -345,9 +451,10 @@ final class RFBClient {
     }
 
     private func update(desktopLayout: (@MainActor (RFBDesktopLayout) -> Void)?,
-                        pointerShape: (@MainActor (RFBPointerShape) -> Void)?) async throws -> (pixelsChanged: Bool, resized: Bool) {
+                        pointerShape: (@MainActor (RFBPointerShape) -> Void)?) async throws -> (changedPixels: CGRect, resized: Bool) {
         let count = Int(try await wire.read(3).number(1, as: UInt16.self))
-        var changed = false
+        var changedPixels = CGRect.null
+        var resized = false
         for _ in 0..<count {
             let header = try await wire.read(12)
             let tile = Tile(x: Int(header.number(0, as: UInt16.self)), y: Int(header.number(2, as: UInt16.self)),
@@ -366,13 +473,15 @@ final class RFBClient {
                 if (layout.reason != 1 || layout.status == 0) &&
                     (tile.width != buffer.width || tile.height != buffer.height) {
                     try buffer.resize(width: tile.width, height: tile.height)
+                    changedPixels = .null
+                    resized = true
                 }
                 await desktopLayout?(layout)
                 continue
             }
             if encoding == -223 {
                 try buffer.resize(width: tile.width, height: tile.height)
-                return (false, true)
+                return (.null, true)
             }
             guard tile.fits(width: buffer.width, height: buffer.height) else {
                 throw RemoteError(localized("远端发送了超出画面范围的区域。"))
@@ -394,8 +503,7 @@ final class RFBClient {
             case 6:
                 let compressed = try await wire.readMessage(limit: 100 * 1024 * 1024)
                 let expected = tile.width * tile.height * 4
-                let data = try zlib.decompress(compressed, maximum: expected)
-                guard data.count == expected else { throw RemoteError(localized("Zlib 更新尺寸不符。")) }
+                let data = try zlib.decompress(compressed, exactSize: expected)
                 buffer.write(data, at: tile)
             case 7:
                 try await jpeg(tile)
@@ -404,9 +512,9 @@ final class RFBClient {
             default:
                 throw RemoteError(localized("远端使用了不支持的 VNC 编码 (%1$@)。", String(describing: encoding)))
             }
-            changed = true
+            changedPixels = changedPixels.union(tile.rect)
         }
-        return (changed, false)
+        return (changedPixels, resized)
     }
 
     private func readPointerShape(_ tile: Tile) async throws -> RFBPointerShape {

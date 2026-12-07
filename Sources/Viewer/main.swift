@@ -610,7 +610,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     private var windowRecovery: Task<Void, Never>?
     private var windowRecoveryAttempt = 0
     private static let windowRecoveryDelays = [1, 2, 4, 8, 15, 15]
-    private var connectionMode: VNCConnectionMode = .standard
+    private var connectionMode: VNCConnectionMode = .lowLatency
     private var modeButton: NSButton?
     private var streamingUpdates = false
     private var continuousConfirmed = false

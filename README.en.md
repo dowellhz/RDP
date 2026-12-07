@@ -18,7 +18,7 @@ The desktop toolbar lets you switch between control and view-only modes, open th
 
 **Local Zoom** offers Fit to Window, Actual Pixels (100%), and 200% zoom. Hold Option and drag to pan a zoomed image.
 
-Use **Connection Mode** to switch between **Standard** and **Low Latency**. The client reconnects in the same window using the current connection method and login. Low Latency uses continuous updates when the server offers the RFB ContinuousUpdates extension and falls back to per-frame requests otherwise. The VNC image uses SDR.
+Full-desktop connections default to **Low Latency**, which uses continuous updates when the server offers the RFB ContinuousUpdates extension. With per-frame requests, the client asks for the next update as soon as the current one starts arriving, so transfer and decoding can overlap. Switch to **Standard** under **Connection Mode**. The client reconnects in the same window using the current connection method and login. The VNC image uses SDR.
 
 **Dynamic Resolution** requires a server that offers a resizable single-display layout through RFB ExtendedDesktopSize. Click the toolbar button to see whether it is enabled or supported.
 

@@ -17,12 +17,27 @@ enum RemoteDisplayZoom: Int, CaseIterable {
 class RemoteDisplay: NSView {
     var frameImage: DesktopFrame? {
         didSet {
-            if oldValue?.width != frameImage?.width || oldValue?.height != frameImage?.height {
+            let resized = oldValue?.width != frameImage?.width || oldValue?.height != frameImage?.height
+            if resized {
                 pan = clamped(pan)
                 window?.invalidateCursorRects(for: self)
             }
             frameNeedsDraw = frameImage != nil
-            needsDisplay = true
+            if !resized, let frameImage, let damage = frameImage.changedPixels {
+                let viewport = imageViewport
+                let rect = viewport.rect
+                let scaleX = rect.width / CGFloat(frameImage.width)
+                let scaleY = rect.height / CGFloat(frameImage.height)
+                let changed = CGRect(x: rect.minX + damage.minX * scaleX, y: rect.minY + damage.minY * scaleY,
+                                     width: damage.width * scaleX, height: damage.height * scaleY)
+                // Include adjacent samples when the scaled image is filtered.
+                let paddingX = viewport.interpolates ? max(1, scaleX * 2) : 0
+                let paddingY = viewport.interpolates ? max(1, scaleY * 2) : 0
+                let dirty = changed.insetBy(dx: -paddingX, dy: -paddingY).integral.intersection(bounds)
+                if !dirty.isEmpty { setNeedsDisplay(dirty) }
+            } else {
+                needsDisplay = true
+            }
         }
     }
     var send: ((Data) -> Void)? {
@@ -128,6 +143,10 @@ class RemoteDisplay: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        let context = NSGraphicsContext.current?.cgContext
+        context?.saveGState()
+        context?.clip(to: dirtyRect)
+        defer { context?.restoreGState() }
         NSColor.black.setFill()
         dirtyRect.fill()
         if let frameImage {

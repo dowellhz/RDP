@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreMedia
 import Foundation
 import VideoToolbox
+import os
 
 final class H264Decoder {
     private let quality: WindowCaptureQuality
@@ -19,15 +20,27 @@ final class H264Decoder {
         if let next = packet.parameters, next != parameters { try configure(next) }
         guard let session, let format else { throw RemoteError(localized("远端视频缺少 H.264 关键帧。")) }
         let sample = try makeSample(packet.sample, format: format)
-        let buffer: CVPixelBuffer? = try await withCheckedThrowingContinuation { reply in
-            let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [],
-                infoFlagsOut: nil) { error, _, image, _, _ in
-                if error != noErr { reply.resume(throwing: decoderFailure(error)) }
-                else { reply.resume(returning: image) }
+        // With both async and temporal processing disabled, the callback is synchronous.
+        let output = OSAllocatedUnfairLock<Result<CVPixelBuffer?, Error>?>(uncheckedState: nil)
+        var info = VTDecodeInfoFlags()
+        let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [],
+            infoFlagsOut: &info) { error, flags, image, _, _ in
+            output.withLockUnchecked { result in
+                if error != noErr { result = .failure(decoderFailure(error)) }
+                else if let image { result = .success(image) }
+                else if flags.contains(.frameDropped) { result = .success(nil) }
             }
-            if status != noErr { reply.resume(throwing: decoderFailure(status)) }
         }
-        guard let buffer else { return nil }
+        guard status == noErr else { throw decoderFailure(status) }
+        if let result = output.withLockUnchecked({ $0 }) {
+            guard let buffer = try result.get() else { return nil }
+            return try Self.frame(from: buffer)
+        }
+        if info.contains(.frameDropped) { return nil }
+        throw RemoteError(localized("H.264 解码器未返回画面。"))
+    }
+
+    private static func frame(from buffer: CVPixelBuffer) throws -> DesktopFrame {
         var image: CGImage?
         let result = VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &image)
         guard result == noErr, let image else { throw decoderFailure(result) }

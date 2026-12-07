@@ -76,11 +76,40 @@ protocol SessionTransport: RFBTransport {
     func sendInput(_ data: Data)
 }
 
+// Each connection has a single reader, including across handshake and frame updates.
+final class RFBReadBuffer {
+    private var bytes = Data()
+    private var offset = 0
+
+    func read(_ count: Int, receive: (Int) async throws -> Data) async throws -> Data {
+        guard count != 0 else { return Data() }
+        while bytes.count - offset < count {
+            if offset > 0 {
+                bytes = bytes.subdata(in: (bytes.startIndex + offset)..<bytes.endIndex)
+                offset = 0
+            }
+            let chunk = try await receive(min(count - bytes.count, 256 * 1024))
+            if bytes.isEmpty {
+                bytes = chunk
+            } else {
+                bytes.append(chunk)
+            }
+        }
+        if offset == 0 && bytes.startIndex == 0 && bytes.count == count {
+            let result = bytes
+            bytes = Data()
+            return result
+        }
+        let start = bytes.startIndex + offset
+        offset += count
+        return bytes.subdata(in: start..<(start + count))
+    }
+}
+
 final class Wire: SessionTransport, @unchecked Sendable {
     let connection: NWConnection
     private let queue = DispatchQueue(label: "remote-window.network")
-    private var received = Data()
-    private var offset = 0
+    private let reader = RFBReadBuffer()
 
     init(_ connection: NWConnection) { self.connection = connection }
 
@@ -113,15 +142,9 @@ final class Wire: SessionTransport, @unchecked Sendable {
         }
     }
 
-    // All reads for one connection run in a single task.
     func read(_ count: Int) async throws -> Data {
-        while received.count - offset < count {
-            if offset != 0 {
-                received.removeFirst(offset)
-                offset = 0
-            }
-            let minimum = min(count - received.count, 256 * 1024)
-            let next: Data = try await withCheckedThrowingContinuation { result in
+        try await reader.read(count) { minimum in
+            try await withCheckedThrowingContinuation { result in
                 connection.receive(minimumIncompleteLength: minimum, maximumLength: max(minimum, 32 * 1024)) {
                     data, _, _, error in
                     if let error { result.resume(throwing: error) }
@@ -129,11 +152,7 @@ final class Wire: SessionTransport, @unchecked Sendable {
                     else { result.resume(throwing: RemoteError(localized("连接已关闭。"))) }
                 }
             }
-            received.append(next)
         }
-        let start = offset
-        offset += count
-        return received.subdata(in: (received.startIndex + start)..<(received.startIndex + offset))
     }
 }
 

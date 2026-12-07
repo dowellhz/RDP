@@ -4,12 +4,27 @@ import ScreenCaptureKit
 
 private final class WindowStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate {
     let frames = AsyncThrowingStream<CMSampleBuffer, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    private let clock = ContinuousClock()
+    private let lock = NSLock()
+    private var lastActivity = ContinuousClock.now
+
+    var stalled: Bool {
+        lock.withLock { lastActivity.duration(to: clock.now) >= .seconds(8) }
+    }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, CMSampleBufferIsValid(buffer) else { return }
         let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]]
-        guard let value = attachments?.first?[.status] as? Int, SCFrameStatus(rawValue: value) == .complete else { return }
-        frames.continuation.yield(buffer)
+        guard let value = attachments?.first?[.status] as? Int, let status = SCFrameStatus(rawValue: value) else { return }
+        if status == .stopped {
+            frames.continuation.finish(throwing: WindowCaptureStalled())
+            return
+        }
+        // Idle confirms capture is running even though there is no new image to send.
+        if status == .idle || (status == .complete && CMSampleBufferGetImageBuffer(buffer) != nil) {
+            lock.withLock { lastActivity = clock.now }
+            if status == .complete { frames.continuation.yield(buffer) }
+        }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: any Error) {
@@ -18,6 +33,10 @@ private final class WindowStreamOutput: NSObject, SCStreamOutput, SCStreamDelega
 }
 
 private struct WindowResized: Error {}
+
+private struct WindowCaptureStalled: LocalizedError {
+    var errorDescription: String? { localized("窗口视频采集停止更新。") }
+}
 
 @MainActor
 func streamWindowVideo(_ capture: WindowCapture, bitrateKbps: Int?, to wire: Wire) async throws {
@@ -58,6 +77,15 @@ private func streamUntilResize(_ capture: WindowCapture, bitrateKbps: Int?, to w
             output.frames.continuation.finish(throwing: RemoteError(localized("窗口视频未收到首帧。")))
         }
     }
+    let health = Task {
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            if output.stalled {
+                output.frames.continuation.finish(throwing: WindowCaptureStalled())
+                return
+            }
+        }
+    }
     let geometry = Task {
         while !Task.isCancelled {
             do {
@@ -76,8 +104,13 @@ private func streamUntilResize(_ capture: WindowCapture, bitrateKbps: Int?, to w
             }
         }
     }
-    var first = true
     do {
+        defer {
+            startup.cancel()
+            health.cancel()
+            geometry.cancel()
+        }
+        var first = true
         for try await frame in output.frames.stream {
             try Task.checkCancellation()
             guard let buffer = CMSampleBufferGetImageBuffer(frame) else { continue }
@@ -97,12 +130,8 @@ private func streamUntilResize(_ capture: WindowCapture, bitrateKbps: Int?, to w
             }
         }
     } catch {
-        startup.cancel()
-        geometry.cancel()
         try? await stream.stopCapture()
         throw error
     }
-    startup.cancel()
-    geometry.cancel()
     try? await stream.stopCapture()
 }
