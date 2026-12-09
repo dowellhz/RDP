@@ -39,10 +39,10 @@ private struct WindowCaptureStalled: LocalizedError {
 }
 
 @MainActor
-func streamWindowVideo(_ capture: WindowCapture, bitrateKbps: Int?, to wire: Wire) async throws {
+func streamWindowVideo(_ capture: WindowCapture, bitrateKbps: Int?, textMode: Bool = false, to wire: Wire) async throws {
     while !Task.isCancelled {
         do {
-            try await streamUntilResize(capture, bitrateKbps: bitrateKbps, to: wire)
+            try await streamUntilResize(capture, bitrateKbps: bitrateKbps, textMode: textMode, to: wire)
             return
         } catch is WindowResized {
             // Reconfigure capture and send a fresh keyframe at the new dimensions.
@@ -52,7 +52,7 @@ func streamWindowVideo(_ capture: WindowCapture, bitrateKbps: Int?, to wire: Wir
 }
 
 @MainActor
-private func streamUntilResize(_ capture: WindowCapture, bitrateKbps: Int?, to wire: Wire) async throws {
+private func streamUntilResize(_ capture: WindowCapture, bitrateKbps: Int?, textMode: Bool, to wire: Wire) async throws {
     let fps = 30
     let window = try await capture.verifiedWindow()
     let filter = SCContentFilter(desktopIndependentWindow: window)
@@ -60,12 +60,13 @@ private func streamUntilResize(_ capture: WindowCapture, bitrateKbps: Int?, to w
     let pointPixelScale = filter.pointPixelScale
     configuration.width = max(2, configuration.width & ~1)
     configuration.height = max(2, configuration.height & ~1)
-    configuration.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    configuration.pixelFormat = textMode ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     configuration.minimumFrameInterval = CMTime(value: 1, timescale: Int32(fps))
     configuration.queueDepth = 3
     let width = configuration.width
     let height = configuration.height
-    let encoder = try H264Encoder(width: width, height: height, fps: fps, bitrateKbps: bitrateKbps)
+    let encoder = textMode ? nil : try H264Encoder(width: width, height: height, fps: fps, bitrateKbps: bitrateKbps)
+    let textEncoder = textMode ? WindowTextEncoder(width: width, height: height) : nil
     let output = WindowStreamOutput()
     let stream = SCStream(filter: filter, configuration: configuration, delegate: output)
     try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: DispatchQueue(label: "remote-window.capture"))
@@ -117,17 +118,24 @@ private func streamUntilResize(_ capture: WindowCapture, bitrateKbps: Int?, to w
             guard CVPixelBufferGetWidth(buffer) == width, CVPixelBufferGetHeight(buffer) == height else {
                 throw RemoteError(localized("窗口采集返回了意外的视频尺寸。"))
             }
-            if let packet = try await encoder.encode(buffer, at: CMSampleBufferGetPresentationTimeStamp(frame),
-                                                     forceKeyFrame: first) {
-                startup.cancel()
-                if first {
-                    guard packet.parameters != nil else { throw RemoteError(localized("窗口视频未收到关键帧。")) }
-                    capture.input.setFrame(window.frame, width: width, height: height)
-                    first = false
-                }
-                try Task.checkCancellation()
-                try await wire.send(try packet.message())
+            var message: Data
+            if let textEncoder {
+                guard let update = try await textEncoder.update(buffer) else { continue }
+                message = first ? WindowTextEncoder.startMessage(width: width, height: height) : Data()
+                message.append(update)
+            } else {
+                guard let packet = try await encoder?.encode(buffer, at: CMSampleBufferGetPresentationTimeStamp(frame),
+                                                             forceKeyFrame: first) else { continue }
+                if first && packet.parameters == nil { throw RemoteError(localized("窗口视频未收到关键帧。")) }
+                message = try packet.message()
             }
+            startup.cancel()
+            if first {
+                capture.input.setFrame(window.frame, width: width, height: height)
+                first = false
+            }
+            try Task.checkCancellation()
+            try await wire.send(message)
         }
     } catch {
         try? await stream.stopCapture()

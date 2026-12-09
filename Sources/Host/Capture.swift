@@ -19,8 +19,31 @@ func windowInfo(_ window: SCWindow) -> RemoteWindow {
                  title: window.title ?? "", ownerPID: window.owningApplication?.processID)
 }
 
-struct CapturedWindow {
+struct WindowTemporarilyUnavailable: LocalizedError {
+    var errorDescription: String? { localized("远端窗口暂时不可见。恢复窗口后会自动重新连接。") }
+}
+
+struct WindowCaptureClosed: LocalizedError {
+    var errorDescription: String? { localized("所选窗口已关闭、最小化或离开当前桌面。") }
+}
+
+func hiddenWindowExists(id: CGWindowID, ownerPID: pid_t?) async throws -> Bool {
+    let descriptions = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]] ?? []
+    if descriptions.contains(where: {
+        $0[kCGWindowNumber as String] as? CGWindowID == id &&
+            (ownerPID == nil || $0[kCGWindowOwnerPID as String] as? pid_t == ownerPID)
+    }) {
+        return true
+    }
+    let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+    return content.windows.contains {
+        $0.windowID == id && (ownerPID == nil || $0.owningApplication?.processID == ownerPID)
+    }
+}
+
+struct CapturedWindow: Sendable {
     let image: CGImage
+    let frame: CGRect
     var width: Int { image.width }
     var height: Int { image.height }
 
@@ -57,7 +80,12 @@ final class WindowCapture {
             let windows = try await shareableWindows()
             guard let current = windows.first(where: {
                 $0.windowID == target.windowID && $0.owningApplication?.processID == target.owningApplication?.processID
-            }) else { throw RemoteError(localized("所选窗口已关闭、最小化或离开当前桌面。")) }
+            }) else {
+                if try await hiddenWindowExists(id: target.windowID, ownerPID: target.owningApplication?.processID) {
+                    throw WindowTemporarilyUnavailable()
+                }
+                throw WindowCaptureClosed()
+            }
             target = current
             refreshed = Date()
         }
@@ -69,8 +97,7 @@ final class WindowCapture {
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let configuration = windowConfiguration(for: filter, quality: quality)
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
-        input.setFrame(window.frame, width: image.width, height: image.height)
-        return CapturedWindow(image: image)
+        return CapturedWindow(image: image, frame: window.frame)
     }
 }
 

@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p build/module-cache
+build_id="$(date -u +%Y%m%d-%H%M%S)"
 
 build_app() {
     local title="$1" bundle_id="$2" source="$3" executable="$4"
@@ -18,8 +19,9 @@ build_app() {
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleExecutable</key><string>$executable</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>32</string>
-<key>CFBundleShortVersionString</key><string>0.2.30</string>
+<key>CFBundleVersion</key><string>36</string>
+<key>CFBundleShortVersionString</key><string>0.2.34</string>
+<key>RemoteWindowBuildID</key><string>$build_id</string>
 <key>CFBundleIconFile</key><string>AppIcon.icns</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSLocalNetworkUsageDescription</key><string>Connect to Macs on the local network and display their remote desktops.</string>

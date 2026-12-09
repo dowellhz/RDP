@@ -16,6 +16,11 @@ enum RFBPointerShape {
     case image(CGImage, hotSpot: CGPoint)
 }
 
+enum WindowDiagnosticEvent: Equatable {
+    case hostBuild(WindowBuildInfo)
+    case probeReply(sequence: UInt32, inputsReceived: UInt64)
+}
+
 enum VNCConnectionMode: Int, CaseIterable {
     case standard
     case lowLatency
@@ -179,9 +184,9 @@ private struct Framebuffer {
     }
 
     private mutating func snapshotProvider(damage: CGRect) -> CGDataProvider? {
-        // Keep two reusable slots through 4K. If both images are still in use,
+        // Keep two reusable slots through 5K. If both images are still in use,
         // publish an independent snapshot and keep tracking each slot's damage.
-        guard pixels.count <= 40 * 1024 * 1024 else { return nil }
+        guard pixels.count <= 80 * 1024 * 1024 else { return nil }
         for index in snapshots.indices {
             snapshots[index].pending = snapshots[index].pending.union(damage)
         }
@@ -230,12 +235,14 @@ final class RFBClient {
         self.wire = meter ?? wire
     }
 
-    func run(password: String, username: String? = nil, windowHost: Bool, preferVideo: Bool = true,
+    func run(password: String, username: String? = nil, windowHost: Bool, preferVideo: Bool = true, preferText: Bool = false,
              windowQuality: WindowCaptureQuality = .standard,
              mode: VNCConnectionMode = .standard,
              clipboard: (@MainActor (String) -> Void)? = nil,
              windowClipboardAvailable: (@MainActor () -> Void)? = nil,
              chatAvailable: (@MainActor () -> Void)? = nil, chatMessage: (@MainActor (String) -> Void)? = nil,
+             pixelScrollAvailable: (@MainActor () -> Void)? = nil,
+             windowDiagnostics: (@MainActor (WindowDiagnosticEvent) -> Void)? = nil,
              windowCodec: (@MainActor (String) -> Void)? = nil,
              desktopLayout: (@MainActor (RFBDesktopLayout) -> Void)? = nil,
              continuousUpdates: (@MainActor (Bool) -> Void)? = nil,
@@ -245,11 +252,14 @@ final class RFBClient {
         try login.validate()
         let wantsContinuous = !windowHost && mode == .lowLatency
         let name = try await handshake(login: login, windowHost: windowHost, preferVideo: preferVideo,
-                                       wantsContinuous: wantsContinuous, wantsCursor: pointerShape != nil)
+                                       preferText: preferText,
+                                       wantsContinuous: wantsContinuous, wantsCursor: pointerShape != nil,
+                                       wantsPixelScroll: pixelScrollAvailable != nil, wantsDiagnostics: windowDiagnostics != nil)
         await connected(name)
         try await requestUpdate(incremental: false)
         var decoder: H264Decoder?
         var awaitingJPEG = false
+        var textStreaming = false
         var displayedCodec = ""
         var triedContinuous = false
         var receivingContinuous = false
@@ -275,7 +285,7 @@ final class RFBClient {
                     try await enableContinuousUpdates()
                 }
                 if windowHost {
-                    if decoder == nil && !awaitingJPEG {
+                    if decoder == nil && !awaitingJPEG && !textStreaming {
                         try await requestUpdate(incremental: !change.resized)
                     }
                 } else if change.resized {
@@ -283,17 +293,21 @@ final class RFBClient {
                 }
                 if !change.changedPixels.isNull {
                     let imageStarted = decodedAt.map { _ in DispatchTime.now().uptimeNanoseconds }
-                    let image = try buffer.frame(changedPixels: needsFullDraw || windowHost ? nil : change.changedPixels,
-                                                 desktopDamage: windowHost ? nil : change.changedPixels)
+                    let trackDamage = !windowHost || textStreaming
+                    let image = try buffer.frame(changedPixels: needsFullDraw || !trackDamage ? nil : change.changedPixels,
+                                                 desktopDamage: trackDamage ? change.changedPixels : nil)
                     needsFullDraw = false
                     if let started, let decodedAt, let imageStarted {
                         let decoding = decodedAt - started
                         let snapshot = DispatchTime.now().uptimeNanoseconds - imageStarted
                         statistics?.recordFrame(processingNanoseconds: decoding - min(decoding, readTime) + snapshot)
                     }
-                    if windowHost && displayedCodec != "Tight JPEG" {
-                        displayedCodec = "Tight JPEG"
-                        await windowCodec?(displayedCodec)
+                    if windowHost {
+                        let codec = textStreaming ? localized("文本 · 无损") : "Tight JPEG"
+                        if displayedCodec != codec {
+                            displayedCodec = codec
+                            await windowCodec?(displayedCodec)
+                        }
                     }
                     await frame(image)
                 }
@@ -313,14 +327,19 @@ final class RFBClient {
                 case 0:
                     decoder = nil
                     awaitingJPEG = false
+                    textStreaming = false
                     try await requestUpdate(incremental: false)
+                case windowTextStreamStarted where preferText:
+                    textStreaming = true
                 case 1:
                     let data = try await wire.readMessage(limit: WindowVideoFrame.maxPayload)
                     if awaitingJPEG { continue }
                     do {
                         let packet = try WindowVideoFrame(payload: data)
                         if decoder == nil { decoder = H264Decoder(quality: windowQuality) }
+                        let started = DispatchTime.now().uptimeNanoseconds
                         if let decoded = try await decoder?.decode(packet) {
+                            statistics?.recordFrame(processingNanoseconds: DispatchTime.now().uptimeNanoseconds - started)
                             if displayedCodec != "H.264" {
                                 displayedCodec = "H.264"
                                 await windowCodec?(displayedCodec)
@@ -348,6 +367,19 @@ final class RFBClient {
                     await chatMessage?(text)
                 default: throw RemoteError(localized("收到无效的聊天消息。"))
                 }
+            case windowScrollMessage where windowHost && pixelScrollAvailable != nil:
+                await pixelScrollAvailable?()
+            case windowDiagnosticsMessage where windowHost && windowDiagnostics != nil:
+                switch try await wire.byte() {
+                case 0:
+                    let details = try JSONDecoder().decode(WindowBuildInfo.self, from: await wire.readMessage(limit: 1024))
+                    await windowDiagnostics?(.hostBuild(details))
+                case 1:
+                    let reply = try await wire.read(12)
+                    await windowDiagnostics?(.probeReply(sequence: reply.number(0, as: UInt32.self),
+                                                         inputsReceived: reply.number(4, as: UInt64.self)))
+                default: throw RemoteError(localized("收到无效的窗口诊断消息。"))
+                }
             case windowClipboardMessage where windowHost:
                 switch try await wire.byte() {
                 case 0: await windowClipboardAvailable?()
@@ -362,8 +394,8 @@ final class RFBClient {
         }
     }
 
-    private func handshake(login: DesktopLogin, windowHost: Bool, preferVideo: Bool,
-                           wantsContinuous: Bool, wantsCursor: Bool) async throws -> String {
+    private func handshake(login: DesktopLogin, windowHost: Bool, preferVideo: Bool, preferText: Bool,
+                           wantsContinuous: Bool, wantsCursor: Bool, wantsPixelScroll: Bool, wantsDiagnostics: Bool) async throws -> String {
         let banner = String(decoding: try await wire.read(12), as: UTF8.self)
         guard banner.hasPrefix("RFB 003."), let minor = Int(banner.dropFirst(8).prefix(3)), minor >= 3 else {
             throw RemoteError(localized("这个端口没有提供可识别的 VNC 服务。"))
@@ -422,6 +454,9 @@ final class RFBClient {
         try await wire.send(format)
         var encodings: [Int32] = windowHost ? [7, 0, -223, windowClipboardEncoding, windowChatEncoding] : [16, 6, 5, 1, 0, -308, -223]
         if windowHost && preferVideo { encodings.append(windowVideoEncoding) }
+        if windowHost && preferText { encodings.append(contentsOf: [windowTextEncoding, 1, 6]) }
+        if windowHost && wantsPixelScroll { encodings.append(windowScrollEncoding) }
+        if windowHost && wantsDiagnostics { encodings.append(windowDiagnosticsEncoding) }
         if wantsContinuous { encodings.append(-313) }
         if wantsCursor && !windowHost { encodings.append(-239) }
         var enc = Data([2, 0])
@@ -481,7 +516,9 @@ final class RFBClient {
             }
             if encoding == -223 {
                 try buffer.resize(width: tile.width, height: tile.height)
-                return (.null, true)
+                changedPixels = .null
+                resized = true
+                continue
             }
             guard tile.fits(width: buffer.width, height: buffer.height) else {
                 throw RemoteError(localized("远端发送了超出画面范围的区域。"))

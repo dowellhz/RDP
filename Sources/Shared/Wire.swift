@@ -161,7 +161,54 @@ let windowClipboardEncoding: Int32 = -50_100
 let windowClipboardMessage: UInt8 = 249
 let windowChatEncoding: Int32 = -50_101
 let windowChatMessage: UInt8 = 248
+let windowScrollEncoding: Int32 = -50_103
+let windowScrollMessage: UInt8 = 246
+let windowDiagnosticsEncoding: Int32 = -50_104
+let windowDiagnosticsMessage: UInt8 = 245
 let rfbVersion = Data("RFB 003.008\n".utf8)
+
+enum WindowHostStatus: UInt8 {
+    case ready
+    case rejected
+    case temporarilyUnavailable
+}
+
+struct WindowHostRejection: LocalizedError {
+    let message: String
+    let status: WindowHostStatus?
+    var isTemporary: Bool { status == .temporarilyUnavailable }
+    var errorDescription: String? { localized(message) }
+}
+
+func readHostStatus(_ wire: any RFBTransport) async throws {
+    let status = WindowHostStatus(rawValue: try await wire.byte())
+    if status != .ready {
+        throw WindowHostRejection(message: String(decoding: try await wire.readMessage(), as: UTF8.self), status: status)
+    }
+}
+
+struct WindowBuildInfo: Codable, Equatable {
+    let version: String
+    let build: String
+    let buildID: String?
+
+    static var current: Self {
+        let bundle = Bundle.main
+        return Self(version: bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—",
+                    build: bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—",
+                    buildID: bundle.object(forInfoDictionaryKey: "RemoteWindowBuildID") as? String)
+    }
+
+    var displayValue: String {
+        buildID.map { "\(version) (\(build), \($0))" } ?? "\(version) (\(build))"
+    }
+}
+
+func windowDiagnosticProbe(_ sequence: UInt32) -> Data {
+    var message = Data([windowDiagnosticsMessage, 1])
+    message.put(sequence)
+    return message
+}
 
 func keyMessage(_ symbol: UInt32, down: Bool) -> Data {
     var result = Data([4, down ? 1 : 0, 0, 0])
@@ -173,5 +220,14 @@ func pointerMessage(_ mask: UInt8, x: UInt16, y: UInt16) -> Data {
     var result = Data([5, mask])
     result.put(x)
     result.put(y)
+    return result
+}
+
+func pixelScrollMessage(x: UInt16, y: UInt16, deltaX: Int16, deltaY: Int16) -> Data {
+    var result = Data([windowScrollMessage])
+    result.put(x)
+    result.put(y)
+    result.put(deltaX)
+    result.put(deltaY)
     return result
 }

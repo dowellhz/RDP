@@ -2,7 +2,9 @@ import Foundation
 import CoreGraphics
 
 let windowVideoEncoding: Int32 = -50_102
+let windowTextEncoding: Int32 = -50_105
 let windowVideoMessage: UInt8 = 247
+let windowTextStreamStarted: UInt8 = 2
 
 struct H264Parameters: Equatable {
     let sps: Data
@@ -75,8 +77,10 @@ struct WindowVideoSettings: Codable, Equatable {
     var useH264 = true
     var bitrateKbps: Int?
     var captureQuality: WindowCaptureQuality?
+    var textMode: Bool?
 
     var quality: WindowCaptureQuality { captureQuality ?? .standard }
+    var useText: Bool { textMode == true }
 
     func validate() throws {
         if let bitrateKbps, !Self.bitrateRange.contains(bitrateKbps) {

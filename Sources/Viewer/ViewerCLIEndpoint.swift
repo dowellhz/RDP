@@ -7,7 +7,8 @@ final class ViewerCLIEndpoint {
     private let ownership: Int32
     private let watch: DispatchSourceFileSystemObject
     private let handle: (CLIRequest) async -> CLIReply
-    private var processing = false
+    private var activeRequests = 0
+    private let maxConcurrentRequests = 16
 
     init(handle: @escaping (CLIRequest) async -> CLIReply) throws {
         directory = try CLIInbox.openDirectory()
@@ -35,23 +36,27 @@ final class ViewerCLIEndpoint {
     }
 
     private func receive() {
-        guard !processing, let files = try? FileManager.default.contentsOfDirectory(atPath: directory.path),
-              let name = files.first(where: { $0.hasSuffix(CLIInbox.requestSuffix) &&
-                  UUID(uuidString: String($0.dropLast(CLIInbox.requestSuffix.count))) != nil }) else { return }
-        let file = directory.appendingPathComponent(name)
-        let reply = file.deletingPathExtension().appendingPathExtension("reply")
-        processing = true
-        Task {
-            let request = try? JSONDecoder().decode(CLIRequest.self, from: CLIInbox.read(file, limit: CLIInbox.requestLimit))
-            guard unlink(file.path) == 0 else { processing = false; return }
-            defer {
-                processing = false
-                receive()
+        guard activeRequests < maxConcurrentRequests,
+              let files = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
+        for name in files where name.hasSuffix(CLIInbox.requestSuffix) &&
+            UUID(uuidString: String(name.dropLast(CLIInbox.requestSuffix.count))) != nil {
+            guard activeRequests < maxConcurrentRequests else { return }
+            let file = directory.appendingPathComponent(name)
+            let reply = file.deletingPathExtension().appendingPathExtension("reply")
+            let data = try? CLIInbox.read(file, limit: CLIInbox.requestLimit)
+            guard unlink(file.path) == 0 else { continue }
+            guard let data, let request = try? JSONDecoder().decode(CLIRequest.self, from: data),
+                  request.expires > Date(), request.expires.timeIntervalSinceNow <= 125 else { continue }
+            activeRequests += 1
+            Task {
+                defer {
+                    activeRequests -= 1
+                    receive()
+                }
+                let response = await handle(request)
+                guard request.expires > Date() else { return }
+                try? JSONEncoder().encode(response).write(to: reply, options: .atomic)
             }
-            guard let request, request.expires > Date(), request.expires.timeIntervalSinceNow <= 125 else { return }
-            let response = await handle(request)
-            guard request.expires > Date() else { return }
-            try? JSONEncoder().encode(response).write(to: reply, options: .atomic)
         }
     }
 }

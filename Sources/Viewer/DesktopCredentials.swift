@@ -7,7 +7,7 @@ struct DesktopEndpoint: Equatable, Sendable {
     let port: UInt16
 
     init(host: String, port: UInt16) {
-        self.host = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.host = host.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "[]."))).lowercased()
         self.port = port
     }
 

@@ -33,6 +33,7 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private var pairingRow: NSStackView!
     private var listing: (host: String, wire: Wire)?
     private var pendingSSHWindows = Set<String>()
+    private var pendingCLIOpens = Set<String>()
     private var sessions: [String: DisplaySession] = [:]
     private var observations: [UUID: ObserveGrid] = [:]
     private var cliEndpoint: ViewerCLIEndpoint?
@@ -277,7 +278,8 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                 renderMode()
                 guard let selection else { return }
                 openDisplay(host, port, DesktopLogin(password: token),
-                            target: selection.window, observe: !list.control, video: selection.video)
+                            target: selection.window, observe: !list.control, video: selection.video,
+                            supportsHighResolution: list.highResolutionAvailable == true)
             } catch {
                 guard listing?.wire === wire else { return }
                 listing = nil
@@ -312,7 +314,8 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                 sessions[key]?.close()
                 pendingSSHWindows.remove(key)
                 openPairedWindow(mac, ssh: ssh, token: token, window: selection.window,
-                                 observe: !list.control, video: selection.video)
+                                 observe: !list.control, video: selection.video,
+                                 supportsHighResolution: list.highResolutionAvailable == true)
             } catch {
                 let dialog = NSAlert()
                 dialog.messageText = localized("无法获取远端窗口")
@@ -323,9 +326,10 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     }
 
     private func openPairedWindow(_ mac: ManagedMac, ssh: SSHLogin, token: String, window: RemoteWindow,
-                                  observe: Bool, video: WindowVideoSettings) {
+                                  observe: Bool, video: WindowVideoSettings, supportsHighResolution: Bool) {
         var activeSSH = ssh
         openDisplay(mac.host, 5901, DesktopLogin(password: token), target: window, observe: observe, video: video,
+                    supportsHighResolution: supportsHighResolution,
                     renewSSH: { [weak self] in
             guard let login = await self?.fleet.connectSSH(mac) else { return false }
             activeSSH = login
@@ -368,6 +372,7 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         choices.widthAnchor.constraint(equalToConstant: 320).isActive = true
         let videoForm = WindowVideoSettingsForm(supportsHighResolution: list.highResolutionAvailable == true)
         let supportsVideoSettings = list.videoSettingsAvailable == true
+        if supportsVideoSettings { videoForm.followWindowSelection(choices, windows: list.windows) }
         let accessory = NSStackView(views: supportsVideoSettings ? [choices, videoForm] : [choices])
         accessory.orientation = .vertical
         accessory.alignment = .leading
@@ -385,11 +390,13 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     }
 
     private func openDisplay(_ host: String, _ port: UInt16, _ login: DesktopLogin, target: RemoteWindow?, observe: Bool = false, video: WindowVideoSettings = WindowVideoSettings(),
+                             supportsHighResolution: Bool = false,
                              renewSSH: (() async -> Bool)? = nil,
                              makeTransport: (() -> any SessionTransport)? = nil) {
         guard !focusConnection(to: host) else { return }
         let key = remoteDeviceKey(host)
         let session = DisplaySession(host: host, port: port, login: login, target: target, observe: observe, video: video,
+                                     supportsHighResolution: supportsHighResolution,
                                      renewSSH: renewSSH, makeTransport: makeTransport) { [weak self] in
             self?.sessions[key] = nil
         }
@@ -453,6 +460,10 @@ extension Viewer {
             }
             if request.command == .desktop || request.command == .window {
                 if let reused = try cliConnection(request, key: key) { return CLIReply(session: reused) }
+                pendingCLIOpens.insert(key)
+            }
+            defer {
+                if request.command == .desktop || request.command == .window { pendingCLIOpens.remove(key) }
             }
             switch request.command {
             case .desktop:
@@ -461,7 +472,7 @@ extension Viewer {
                     throw CLIError(code: "desktop_auth_required", message: "Connect in Remote Window and save the device’s desktop login in Keychain.")
                 }
                 try login.validate()
-                if let reused = try cliConnection(request, key: key) { return CLIReply(session: reused) }
+                if let reused = try cliConnection(request, key: key, ignorePendingCLI: true) { return CLIReply(session: reused) }
                 sessions[key]?.close()
                 openDisplay(mac.host, mac.vncPort, login, target: nil, observe: request.observe == true)
             case .windows, .window:
@@ -482,11 +493,12 @@ extension Viewer {
                 guard request.high != true || high else {
                     throw CLIError(code: "high_resolution_unavailable", message: "This Host does not offer high-resolution window capture.")
                 }
-                if let reused = try cliConnection(request, key: key) { return CLIReply(session: reused) }
+                if let reused = try cliConnection(request, key: key, ignorePendingCLI: true) { return CLIReply(session: reused) }
                 sessions[key]?.close()
                 openPairedWindow(mac, ssh: ssh, token: token, window: target,
                                  observe: request.observe == true || !list.control,
-                                 video: WindowVideoSettings(captureQuality: request.high == true ? .high : nil))
+                                 video: WindowVideoSettings(captureQuality: request.high == true ? .high : nil),
+                                 supportsHighResolution: high)
             default:
                 return .failure("invalid_arguments", "This CLI operation is unsupported.")
             }
@@ -525,32 +537,22 @@ extension Viewer {
         return mac
     }
 
-    private func cliConnection(_ request: CLIRequest, key: String) throws -> CLISession? {
+    private func cliConnection(_ request: CLIRequest, key: String, ignorePendingCLI: Bool = false) throws -> CLISession? {
         guard request.expires > Date() else { throw CLIError(code: "timeout", message: "The CLI request expired.") }
         guard listing?.host != key, !pendingSSHWindows.contains(key),
+              ignorePendingCLI || !pendingCLIOpens.contains(key),
               !observations.values.contains(where: { $0.isViewing(key) }) else {
             throw CLIError(code: "connection_busy", message: "This device is being opened or is in the observation grid.")
         }
         guard let current = sessions[key], request.replace != true else { return nil }
         let state = current.cliSession
         guard state.window == request.window, state.state != "disconnected",
-              request.observe != true || state.observing,
+              (request.observe == true ? state.observing : !state.observing),
               request.high != true || state.quality == WindowCaptureQuality.high.rawValue else {
             throw CLIError(code: "session_exists", message: "This device already has a session. Use --replace to switch it.")
         }
         current.show()
         return state
-    }
-}
-
-private struct WindowHostRejection: LocalizedError {
-    let message: String
-    var errorDescription: String? { localized(message) }
-}
-
-private func readHostStatus(_ wire: any RFBTransport) async throws {
-    if try await wire.byte() != 0 {
-        throw WindowHostRejection(message: String(decoding: try await wire.readMessage(), as: UTF8.self))
     }
 }
 
@@ -568,7 +570,8 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     private let renewSSH: (() async -> Bool)?
     private let target: RemoteWindow?
     private let login: DesktopLogin
-    private let video: WindowVideoSettings
+    private var video: WindowVideoSettings
+    private let supportsHighResolution: Bool
     private let host: String
     private let desktopEndpoint: DesktopEndpoint?
     private let onClose: () -> Void
@@ -586,6 +589,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     private var chatButton: NSButton?
     private var fullscreenButton: NSButton?
     private var resolutionButton: NSButton?
+    private var qualityButton: NSButton?
     private var toolbarFeedback: (popover: NSPopover, heading: NSTextField, message: NSTextField, pairingAction: NSButton)?
     private weak var feedbackButton: NSButton?
     private var clipboardRequestTimeout: Task<Void, Never>?
@@ -598,6 +602,12 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     private var resizeTimeout: Task<Void, Never>?
     private var requestedSize: CGSize?
     private var windowCodec: String?
+    private var hostBuild: WindowBuildInfo?
+    private var windowProbeTask: Task<Void, Never>?
+    private var pendingWindowProbe: (sequence: UInt32, sent: ContinuousClock.Instant)?
+    private var windowRoundTrip: Double?
+    private var hostInputsReceived: UInt64?
+    private var windowProbeTimedOut = false
     private var appsShortcut: Task<Void, Never>?
     private var receivedFrame = false
     private let cliSessionID = UUID()
@@ -621,6 +631,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     private var offeredCredentialSave = false
 
     init(host: String, port: UInt16, login: DesktopLogin, target: RemoteWindow?, observe: Bool, video: WindowVideoSettings,
+         supportsHighResolution: Bool,
          renewSSH: (() async -> Bool)? = nil, makeTransport: (() -> any SessionTransport)?, onClose: @escaping () -> Void) {
         let factory = makeTransport ?? { Wire(host: host, port: port, keepAlive: target != nil) }
         self.makeTransport = factory
@@ -630,6 +641,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         display = target == nil ? RemoteDisplay() : WindowTextDisplay()
         self.login = login
         self.video = video
+        self.supportsHighResolution = supportsHighResolution
         self.host = host
         desktopEndpoint = target == nil ? DesktopEndpoint(host: host, port: port) : nil
         self.onClose = onClose
@@ -657,12 +669,20 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         connectionID = UUID()
         let id = connectionID
         let wire = self.wire
-        let statistics = target == nil ? RFBStatistics() : nil
+        let statistics = RFBStatistics()
         self.statistics = statistics
         continuousConfirmed = false
         cursorReceived = false
         resizeFailure = nil
         windowCodec = nil
+        hostBuild = nil
+        pendingWindowProbe = nil
+        windowRoundTrip = nil
+        hostInputsReceived = nil
+        windowProbeTimedOut = false
+        windowProbeTask?.cancel()
+        windowProbeTask = nil
+        display.supportsPixelScrolling = false
         display.setPointerShape(nil)
         display.onFrameDrawn = { [weak self, weak statistics] in
             if self?.connectionID == id && self?.inputReady == true { statistics?.recordDraw() }
@@ -691,7 +711,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
                     try await readHostStatus(wire)
                 }
                 try await RFBClient(wire: wire, statistics: statistics).run(password: target == nil ? login.password : "", username: login.username,
-                    windowHost: target != nil, preferVideo: video.useH264, windowQuality: video.quality,
+                    windowHost: target != nil, preferVideo: video.useH264, preferText: video.useText, windowQuality: video.quality,
                     mode: connectionMode, clipboard: { [weak self] text in
                     guard let self, connectionID == id, !closed else { return }
                     didReceiveClipboard(text)
@@ -706,6 +726,12 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
                 }, chatMessage: { [weak self] text in
                     guard let self, connectionID == id, !closed else { return }
                     sessionChat().received(text)
+                }, pixelScrollAvailable: { [weak self] in
+                    guard let self, connectionID == id, !closed else { return }
+                    display.supportsPixelScrolling = true
+                }, windowDiagnostics: { [weak self] event in
+                    guard let self, connectionID == id, !closed else { return }
+                    receiveWindowDiagnostic(event, on: wire, connectionID: id)
                 }, windowCodec: { [weak self] codec in
                     guard let self, connectionID == id, !closed else { return }
                     windowCodec = codec
@@ -727,8 +753,40 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
                 }
             } catch {
                 guard let self, connectionID == id, !closed, !Task.isCancelled else { return }
-                connectionFailed(error)
+                connectionFailed(windowProbeTimedOut ? RemoteError(localized("窗口会话探测超时。")) : error)
             }
+        }
+    }
+
+    private func receiveWindowDiagnostic(_ event: WindowDiagnosticEvent, on wire: any SessionTransport, connectionID id: UUID) {
+        switch event {
+        case .hostBuild(let build):
+            hostBuild = build
+            guard windowProbeTask == nil else { return }
+            windowProbeTask = Task { [weak self] in
+                var sequence: UInt32 = 0
+                while !Task.isCancelled {
+                    guard let self, connectionID == id, !closed else { return }
+                    if let pendingWindowProbe {
+                        if pendingWindowProbe.sent.duration(to: .now) >= .seconds(10) {
+                            windowProbeTimedOut = true
+                            wire.cancel()
+                            return
+                        }
+                    } else {
+                        sequence &+= 1
+                        pendingWindowProbe = (sequence, .now)
+                        wire.sendInput(windowDiagnosticProbe(sequence))
+                    }
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                }
+            }
+        case .probeReply(let sequence, let inputsReceived):
+            guard let pendingWindowProbe, pendingWindowProbe.sequence == sequence else { return }
+            let elapsed = pendingWindowProbe.sent.duration(to: .now).components
+            windowRoundTrip = Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15
+            hostInputsReceived = inputsReceived
+            self.pendingWindowProbe = nil
         }
     }
 
@@ -788,7 +846,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         guard windowClipboard else {
             throw CLIError(code: "clipboard_unavailable", message: "This Host does not share clipboard text.")
         }
-        guard clipboardRequestTimeout == nil else {
+        guard clipboardRequestTimeout == nil, !cliClipboardPending else {
             throw CLIError(code: "clipboard_busy", message: "Remote Window is already requesting clipboard text.")
         }
         let revision = clipboardRevision
@@ -859,6 +917,12 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         toolbar.addArrangedSubview(send)
         toolbar.addArrangedSubview(receive)
         if target != nil {
+            if supportsHighResolution {
+                let quality = toolbarButton(localized("画面设置"), symbol: "display", action: #selector(showWindowQuality(_:)))
+                qualityButton = quality
+                toolbar.addArrangedSubview(quality)
+            }
+            toolbar.addArrangedSubview(toolbarButton(localized("连接详情"), symbol: "info.circle", action: #selector(showConnectionInfo(_:))))
             let chat = toolbarButton(localized("聊天"), symbol: "bubble.left.and.bubble.right", action: #selector(openChat))
             chatButton = chat
             toolbar.addArrangedSubview(chat)
@@ -988,6 +1052,49 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         window.makeFirstResponder(display)
     }
 
+    @objc private func showWindowQuality(_ sender: NSButton) {
+        let menu = NSMenu()
+        let current = WindowStreamChoice(settings: video)
+        for mode in WindowStreamChoice.allCases {
+            let item = menu.addItem(withTitle: mode.title, action: #selector(changeWindowStreamMode(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = mode.rawValue
+            item.state = current == mode ? .on : .off
+        }
+        menu.addItem(.separator())
+        for quality in [WindowCaptureQuality.standard, .high] {
+            let item = menu.addItem(withTitle: quality.selectionTitle, action: #selector(changeWindowQuality(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = quality.rawValue
+            item.state = video.quality == quality ? .on : .off
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY - 3), in: sender)
+    }
+
+    @objc private func changeWindowQuality(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? String, let quality = WindowCaptureQuality(rawValue: value) else { return }
+        var next = video
+        next.captureQuality = quality == .high ? .high : nil
+        applyWindowVideo(next)
+    }
+
+    @objc private func changeWindowStreamMode(_ sender: NSMenuItem) {
+        guard let mode = WindowStreamChoice(rawValue: sender.tag), mode != WindowStreamChoice(settings: video) else { return }
+        var next = video
+        mode.setMode(in: &next)
+        if mode == .text && supportsHighResolution { next.captureQuality = .high }
+        applyWindowVideo(next)
+    }
+
+    private func applyWindowVideo(_ settings: WindowVideoSettings) {
+        guard supportsHighResolution, target != nil, inputReady, !awaitingFrame, settings != video else { return }
+        prepareWindowReconnect()
+        video = settings
+        setWindowSubtitle(localized("正在切换画面设置…"))
+        connectionTask?.cancel()
+        reconnectWindow()
+    }
+
     @objc private func showConnectionInfo(_ sender: NSButton) {
         if isShowingFeedback(from: sender) {
             toolbarFeedback?.popover.close()
@@ -1008,6 +1115,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     }
 
     private func connectionInfo(_ sample: RFBStatistics.Sample, sampling: Bool = false) -> String {
+        if target != nil { return windowConnectionInfo(sample, sampling: sampling) }
         let size = display.frameImage.map { "\($0.width) × \($0.height)" } ?? localized("等待画面")
         let encodings = sample.encodings.isEmpty ? localized("等待首帧") : sample.encodings
         let processing = sample.processingMilliseconds.map { String(format: "%.1f ms", $0) } ?? "—"
@@ -1024,6 +1132,33 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         let cursor = cursorReceived ? localized("已收到光标形状") : localized("已请求，尚未收到形状")
         return localized("画面　%1$@\n收到的编码　%2$@\n%3$@\n\n连续更新　%4$@\n动态分辨率　%5$@\n远端光标　%6$@\n剪贴板　基础 VNC 文本",
                          size, encodings, rates, stream, resolution, cursor)
+    }
+
+    private func windowConnectionInfo(_ sample: RFBStatistics.Sample, sampling: Bool) -> String {
+        let unavailable = localized("未收到 Host 诊断")
+        let roundTrip = windowProbeTimedOut ? localized("超时") :
+            windowRoundTrip.map { String(format: "%.0f ms", $0) } ?? unavailable
+        let inputs = hostInputsReceived.map { String($0) } ?? unavailable
+        let frameAge = latestFrameAt.map { String(format: "%.1f s", max(0, Date().timeIntervalSince1970 - $0)) } ?? "—"
+        let rates = sampling ? "—" : String(format: localized("%.1f / %.1f 帧/秒"), sample.updateRate, sample.drawRate)
+        let frame = display.frameImage.map { "\($0.width) × \($0.height)" } ?? "—"
+        var capabilities = [windowCodec].compactMap { $0 }
+        if display.supportsPixelScrolling { capabilities.append(localized("像素滚动")) }
+        if windowClipboard { capabilities.append(localized("远端剪贴板")) }
+        if chatAvailable { capabilities.append(localized("聊天")) }
+        let state = connectionFailure ?? (awaitingFrame ? localized("等待画面") : localized("已连接"))
+        return [
+            state,
+            localized("客户端　%1$@", WindowBuildInfo.current.displayValue),
+            localized("Host　%1$@", hostBuild?.displayValue ?? unavailable),
+            localized("会话往返　%1$@", roundTrip),
+            localized("Host 收到的输入　%1$@", inputs),
+            localized("最近一帧距今　%1$@", frameAge),
+            localized("更新 / 绘制　%1$@", rates),
+            localized("画面　%1$@", frame),
+            video.quality.selectionTitle,
+            capabilities.joined(separator: " · ")
+        ].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     private func sessionChat() -> SessionChat {
@@ -1409,6 +1544,8 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         chatButton?.isEnabled = ready && chatAvailable
         for button in shortcutButtons { button.isEnabled = ready && !observing }
         resolutionButton?.isEnabled = ready
+        qualityButton?.isEnabled = ready
+        qualityButton?.toolTip = "\(WindowStreamChoice(settings: video).title) · \(video.quality.selectionTitle)"
         modeButton?.isEnabled = ready
         let resolutionTitle = dynamicResolution ? localized("动态分辨率已开启") : localized("动态分辨率")
         resolutionButton?.toolTip = resolutionTitle
@@ -1450,11 +1587,13 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         if previous?.width != frame.width || previous?.height != frame.height {
             let size = CGSize(width: frame.width, height: frame.height)
             if !receivedFrame, let screen = window.screen {
+                let backingScale = (target != nil && video.quality == .high) ? max(1, screen.backingScaleFactor) : 1
+                let logical = CGSize(width: size.width / backingScale, height: size.height / backingScale)
                 let available = screen.visibleFrame.size
-                let scale = min(1, (available.width - 80) / size.width, (available.height - 100) / size.height)
+                let scale = min(1, (available.width - 80) / logical.width, (available.height - 100) / logical.height)
                 let fullDesktop = target == nil
-                window.setContentSize(CGSize(width: max(fullDesktop ? 575 : 415, size.width * scale),
-                                             height: size.height * scale))
+                window.setContentSize(CGSize(width: max(fullDesktop ? 575 : 415, logical.width * scale),
+                                             height: logical.height * scale))
                 window.center()
             }
             receivedFrame = true
@@ -1467,8 +1606,37 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
     }
 
     private func connectionFailed(_ error: Error) {
+        windowProbeTask?.cancel()
+        windowProbeTask = nil
         connectionFailure = error.localizedDescription
         guard target != nil, receivedFrame else { showError(error); return }
+        prepareWindowReconnect()
+
+        let delay: Int
+        if (error as? WindowHostRejection)?.isTemporary == true {
+            delay = 8
+            windowRecoveryAttempt = 0
+            setWindowSubtitle(localized("远端窗口暂时不可见 · 等待恢复"))
+        } else {
+            let delays = Self.windowRecoveryDelays
+            guard !(error is WindowHostRejection), !(error is SSHAuthenticationRequired),
+                  windowRecoveryAttempt < delays.count else {
+                showWindowRecoveryFailure(error)
+                return
+            }
+            delay = delays[windowRecoveryAttempt]
+            windowRecoveryAttempt += 1
+            setWindowSubtitle(localized("连接中断 · 自动恢复（%1$@/%2$@）", String(describing: windowRecoveryAttempt), String(describing: delays.count)))
+        }
+        windowRecovery = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard let self, !closed, !Task.isCancelled else { return }
+            windowRecovery = nil
+            reconnectWindow()
+        }
+    }
+
+    private func prepareWindowReconnect() {
         display.releaseInput()
         inputReady = false
         awaitingFrame = true
@@ -1480,22 +1648,6 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         finishClipboardRequest()
         toolbarFeedback?.popover.close()
         updateInput()
-
-        let delays = Self.windowRecoveryDelays
-        guard !(error is WindowHostRejection), !(error is SSHAuthenticationRequired),
-              windowRecoveryAttempt < delays.count else {
-            showWindowRecoveryFailure(error)
-            return
-        }
-        let delay = delays[windowRecoveryAttempt]
-        windowRecoveryAttempt += 1
-        setWindowSubtitle(localized("连接中断 · 自动恢复（%1$@/%2$@）", String(describing: windowRecoveryAttempt), String(describing: delays.count)))
-        windowRecovery = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-            guard let self, !closed, !Task.isCancelled else { return }
-            windowRecovery = nil
-            reconnectWindow()
-        }
     }
 
     private func reconnectWindow() {
@@ -1584,6 +1736,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         display.releaseInput()
         display.send = nil
         connectionTask?.cancel()
+        windowProbeTask?.cancel()
         windowRecovery?.cancel()
         wire.cancel()
         onClose()

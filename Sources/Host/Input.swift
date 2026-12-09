@@ -79,9 +79,14 @@ final class WindowInput {
             return true
         }
         if matches.count > 1, let title = current[kCGWindowName as String] as? String, !title.isEmpty {
-            matches = matches.filter { (attribute($0, kAXTitleAttribute) as? String) == title }
+            let titled = matches.filter { (attribute($0, kAXTitleAttribute) as? String) == title }
+            if !titled.isEmpty { matches = titled }
         }
-        return matches.count == 1 ? matches.first : nil
+        if matches.count > 1, let focused = attribute(app, kAXFocusedWindowAttribute),
+           let currentFocused = matches.first(where: { CFEqual($0, focused) }) {
+            return currentFocused
+        }
+        return matches.first
     }
 
     private func pointerHitsTarget(_ point: CGPoint) -> Bool {
@@ -112,10 +117,15 @@ final class WindowInput {
         return CFEqual(focused, window)
     }
 
+    private func pointerLocation(x: Int, y: Int) -> CGPoint? {
+        guard AXIsProcessTrusted(), width > 0, height > 0,
+              x >= 0, y >= 0, x < width, y < height else { return nil }
+        return CGPoint(x: frame.minX + CGFloat(x) * frame.width / CGFloat(width),
+                       y: frame.minY + CGFloat(y) * frame.height / CGFloat(height))
+    }
+
     func pointer(mask: UInt8, x: Int, y: Int) {
-        guard AXIsProcessTrusted(), width > 0, height > 0, x < width, y < height else { return }
-        let point = CGPoint(x: frame.minX + CGFloat(x) * frame.width / CGFloat(width),
-                            y: frame.minY + CGFloat(y) * frame.height / CGFloat(height))
+        guard let point = pointerLocation(x: x, y: y) else { return }
         let buttons = mask & 7
         let pressed = buttons & ~heldButtons
         let released = heldButtons & ~buttons
@@ -150,14 +160,29 @@ final class WindowInput {
             }
             postMouse(type, button: button, at: point)
         }
-        if mask & 24 != 0,
-           let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
-                                wheel1: mask & 8 != 0 ? 1 : -1, wheel2: 0, wheel3: 0) {
-            scroll.location = point
-            scroll.flags = flags
-            scroll.post(tap: .cghidEventTap)
+        if mask & 24 != 0 {
+            postScroll(at: point, units: .line, deltaX: 0, deltaY: mask & 8 != 0 ? 1 : -1)
         }
         lastPoint = point
+    }
+
+    func scroll(x: Int, y: Int, deltaX: Int32, deltaY: Int32) {
+        guard deltaX != 0 || deltaY != 0, let point = pointerLocation(x: x, y: y) else { return }
+        if !pointerHitsTarget(point) {
+            _ = focusWindow()
+            guard pointerHitsTarget(point) else { return }
+        }
+        _ = CGWarpMouseCursorPosition(point)
+        postScroll(at: point, units: .pixel, deltaX: deltaX, deltaY: deltaY)
+        lastPoint = point
+    }
+
+    private func postScroll(at point: CGPoint, units: CGScrollEventUnit, deltaX: Int32, deltaY: Int32) {
+        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: deltaX == 0 ? 1 : 2,
+                                  wheel1: deltaY, wheel2: deltaX, wheel3: 0) else { return }
+        event.location = point
+        event.flags = flags
+        event.post(tap: .cghidEventTap)
     }
 
     private func postButtons(_ mask: UInt8, down: Bool, at point: CGPoint) {
@@ -188,6 +213,11 @@ final class WindowInput {
         postKey(code, text: text, down: true)
     }
 
+    private static let shiftedAnsi: [String: String] = [
+        "~": "`", "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0",
+        "_": "-", "+": "=", "{": "[", "}": "]", "|": "\\", ":": ";", "\"": "'", "<": ",", ">": ".", "?": "/"
+    ]
+
     private func translate(_ symbol: UInt32) -> (UInt16, [UInt16])? {
         if let code = specialKeys.first(where: { $0.value == symbol })?.key { return (code, []) }
         let value = symbol & 0xff000000 == 0x01000000 ? symbol & 0x00ffffff : symbol
@@ -195,8 +225,13 @@ final class WindowInput {
             return nil
         }
         let text = String(scalar)
-        let code = ansiKeys.first(where: { $0.value == text.lowercased() })?.key
-        if let code, !flags.intersection([.maskCommand, .maskControl]).isEmpty { return (code, []) }
+        let lower = text.lowercased()
+        let keyName = Self.shiftedAnsi[lower] ?? lower
+        let code = ansiKeys.first(where: { $0.value == keyName })?.key
+        if !flags.intersection([.maskCommand, .maskControl]).isEmpty {
+            guard let code else { return nil }
+            return (code, [])
+        }
         return (code ?? 0, Array(text.utf16))
     }
 

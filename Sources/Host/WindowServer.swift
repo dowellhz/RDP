@@ -83,6 +83,9 @@ final class WindowServer {
                     $0.windowID == windowID &&
                     (request.ownerPID == nil || $0.owningApplication?.processID == request.ownerPID)
                 }) else {
+                    if try await hiddenWindowExists(id: windowID, ownerPID: request.ownerPID) {
+                        throw WindowTemporarilyUnavailable()
+                    }
                     throw RemoteError(localized("所选窗口已离开当前桌面，请重新获取列表。"))
                 }
                 target = WindowCapture(target: window, quality: settings.quality)
@@ -109,7 +112,8 @@ final class WindowServer {
     }
 
     private func sendError(_ error: Error, wire: Wire) async throws {
-        try await wire.send(Data([1]))
+        let status: WindowHostStatus = error is WindowTemporarilyUnavailable ? .temporarilyUnavailable : .rejected
+        try await wire.send(Data([status.rawValue]))
         try await wire.sendMessage(Data(error.localizedDescription.utf8))
     }
 
@@ -123,6 +127,7 @@ final class WindowServer {
         _ = try await wire.byte()
         var width = first.width
         var height = first.height
+        target.input.setFrame(first.frame, width: width, height: height)
         var initMessage = Data()
         initMessage.put(UInt16(width))
         initMessage.put(UInt16(height))
@@ -133,18 +138,25 @@ final class WindowServer {
         try await wire.send(initMessage)
 
         var frame: CapturedWindow? = first
-        var lastFrame = Date.distantPast
+        var lastFrame: ContinuousClock.Instant?
         var canResize = false
         var canJPEG = false
         var canClipboard = false
         var canChat = false
+        var canPixelScroll = false
+        var canDiagnose = false
+        var inputCount: UInt64 = 0
         var canVideo = false
+        var canText = false
         var triedVideo = false
         var videoTask: Task<Void, Never>?
+        var jpegTask: Task<Void, Never>?
+        var jpegRequested: Bool?
         let videoLog = Logger(subsystem: "local.remotewindow.host", category: "WindowVideo")
         var chat: SessionChat?
         defer {
             videoTask?.cancel()
+            jpegTask?.cancel()
             chat?.disconnect()
         }
         while true {
@@ -160,6 +172,7 @@ final class WindowServer {
                 let encodings = (0..<count).map { payload.number($0 * 4, as: Int32.self) }
                 canJPEG = encodings.contains(7)
                 canVideo = settings.useH264 && encodings.contains(windowVideoEncoding)
+                canText = settings.useText && [windowTextEncoding, 1, 6, -223].allSatisfy { encodings.contains($0) }
                 canResize = encodings.contains(-223)
                 if !canClipboard && encodings.contains(windowClipboardEncoding) {
                     try await wire.send(Data([windowClipboardMessage, 0]))
@@ -169,18 +182,43 @@ final class WindowServer {
                     try await wire.send(Data([windowChatMessage, 0]))
                 }
                 canChat = encodings.contains(windowChatEncoding)
+                let wantsPixelScroll = encodings.contains(windowScrollEncoding)
+                if wantsPixelScroll && !canPixelScroll {
+                    try await wire.send(Data([windowScrollMessage]))
+                }
+                canPixelScroll = wantsPixelScroll
+                let wantsDiagnostics = encodings.contains(windowDiagnosticsEncoding)
+                if wantsDiagnostics && !canDiagnose {
+                    let details = try JSONEncoder().encode(WindowBuildInfo.current)
+                    var message = Data([windowDiagnosticsMessage, 0])
+                    message.put(UInt32(details.count))
+                    message.append(details)
+                    try await wire.send(message)
+                }
+                canDiagnose = wantsDiagnostics
             case 3:
                 _ = try await wire.read(9)
                 if videoTask != nil { continue }
-                if canVideo && !triedVideo {
+                if (canVideo || canText) && !triedVideo {
                     triedVideo = true
                     frame = nil
+                    let useText = canText
                     videoTask = Task {
                         do {
-                            try await streamWindowVideo(target, bitrateKbps: settings.bitrateKbps, to: wire)
+                            try await streamWindowVideo(target, bitrateKbps: settings.bitrateKbps, textMode: useText, to: wire)
                         } catch {
                             guard !Task.isCancelled else { return }
-                            videoLog.notice("H.264 fallback: \(error.localizedDescription, privacy: .public)")
+                            if error is WindowTemporarilyUnavailable || error is WindowCaptureClosed {
+                                videoTask = nil
+                                wire.cancel()
+                                return
+                            }
+                            videoLog.notice("Window stream fallback: \(error.localizedDescription, privacy: .public)")
+                            if useText {
+                                // The text stream may have resized independently of the JPEG worker.
+                                width = 0
+                                height = 0
+                            }
                             videoTask = nil
                             do { try await wire.send(Data([windowVideoMessage, 0])) }
                             catch { wire.cancel() }
@@ -189,41 +227,76 @@ final class WindowServer {
                     continue
                 }
                 guard canJPEG else { throw RemoteError(localized("需要支持 Tight JPEG 的 VNC 客户端。")) }
-                let wait = 0.13 - Date().timeIntervalSince(lastFrame)
-                if wait > 0 { try await Task.sleep(for: .seconds(wait)) }
-                let capture: CapturedWindow
-                if let frame { capture = frame }
-                else { capture = try await target.nextFrame() }
-                if width != capture.width || height != capture.height {
-                    guard canResize else { throw RemoteError(localized("客户端不支持窗口尺寸变化。")) }
-                    width = capture.width
-                    height = capture.height
-                    try await wire.send(updateHeader(width: width, height: height, encoding: -223))
-                    frame = capture
-                    continue
+                jpegRequested = canResize
+                guard jpegTask == nil else { continue }
+                jpegTask = Task {
+                    defer { jpegTask = nil }
+                    do {
+                        // RFB permits one response to cover multiple pending update requests.
+                        while jpegRequested != nil {
+                            if let lastFrame {
+                                try await Task.sleep(until: lastFrame.advanced(by: .milliseconds(130)), clock: .continuous)
+                            }
+                            try Task.checkCancellation()
+                            guard let requestAllowsResize = jpegRequested else { break }
+                            jpegRequested = nil
+                            let capture: CapturedWindow
+                            if let frame { capture = frame }
+                            else { capture = try await target.nextFrame() }
+                            try Task.checkCancellation()
+                            if width != capture.width || height != capture.height {
+                                guard requestAllowsResize else { throw RemoteError(localized("客户端不支持窗口尺寸变化。")) }
+                                width = capture.width
+                                height = capture.height
+                                frame = capture
+                                try await wire.send(updateHeader(width: width, height: height, encoding: -223))
+                                continue
+                            }
+                            let jpeg = try await Task.detached(priority: .userInitiated) { try capture.jpeg() }.value
+                            try Task.checkCancellation()
+                            var update = updateHeader(width: width, height: height, encoding: 7)
+                            update.append(0x90)
+                            appendCompactLength(jpeg.count, to: &update)
+                            update.append(jpeg)
+                            target.input.setFrame(capture.frame, width: width, height: height)
+                            try await wire.send(update)
+                            frame = nil
+                            lastFrame = .now
+                        }
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        videoLog.notice("JPEG capture stopped: \(error.localizedDescription, privacy: .public)")
+                        wire.cancel()
+                    }
                 }
-                let jpeg = try capture.jpeg()
-                var update = updateHeader(width: width, height: height, encoding: 7)
-                update.append(0x90)
-                appendCompactLength(jpeg.count, to: &update)
-                update.append(jpeg)
-                try await wire.send(update)
-                frame = nil
-                lastFrame = Date()
             case 4:
                 let message = try await wire.read(7)
+                inputCount &+= 1
                 target.input.key(symbol: message.number(3, as: UInt32.self), down: message.byte(0) != 0)
             case 5:
                 let message = try await wire.read(5)
+                inputCount &+= 1
                 target.input.pointer(mask: message.byte(0), x: Int(message.number(1, as: UInt16.self)),
                                      y: Int(message.number(3, as: UInt16.self)))
+            case windowScrollMessage where canPixelScroll:
+                let message = try await wire.read(8)
+                inputCount &+= 1
+                target.input.scroll(x: Int(message.number(0, as: UInt16.self)), y: Int(message.number(2, as: UInt16.self)),
+                                    deltaX: Int32(message.number(4, as: Int16.self)),
+                                    deltaY: Int32(message.number(6, as: Int16.self)))
+            case windowDiagnosticsMessage where canDiagnose:
+                let request = try await wire.read(5)
+                guard request.byte(0) == 1 else { throw RemoteError(localized("收到无效的窗口诊断消息。")) }
+                var response = Data([windowDiagnosticsMessage, 1])
+                response.append(request.suffix(4))
+                response.put(inputCount)
+                try await wire.send(response)
             case windowVideoMessage where canVideo:
                 guard try await wire.byte() == 0 else { throw RemoteError(localized("无效的视频切换消息。")) }
-                if let task = videoTask {
-                    task.cancel()
-                    await task.value
-                    videoTask = nil
-                }
+                guard let task = videoTask else { continue }
+                task.cancel()
+                await task.value
+                videoTask = nil
                 try await wire.send(Data([windowVideoMessage, 0]))
             case windowChatMessage where canChat:
                 guard try await wire.byte() == 1 else { throw RemoteError(localized("无效的聊天消息。")) }

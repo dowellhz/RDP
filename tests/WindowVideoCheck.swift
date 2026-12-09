@@ -11,6 +11,9 @@ struct WindowVideoCheck {
     static func main() async throws {
         try await checkDesktopUpdates()
         try await checkDesktopRequestTiming()
+        try await checkWindowScrollNegotiation()
+        try await checkWindowDiagnostics()
+        try await checkTextStream()
         if CommandLine.arguments.dropFirst().first == "--desktop-only" { return }
         let width = 960
         let height = 540
@@ -180,6 +183,11 @@ struct WindowVideoCheck {
         rectangle(x: 2, y: 3, width: 2, height: 1, encoding: 6)
         transcript.put(UInt32(11))
         transcript.append(contentsOf: [242, 5, 226, 8, 32, 6, 0, 0, 0, 255, 255])
+        // DesktopSize followed by a pixel rectangle in the same FramebufferUpdate.
+        transcript.append(contentsOf: [0, 0, 0, 2])
+        transcript.put(UInt16(0)); transcript.put(UInt16(0)); transcript.put(UInt16(2)); transcript.put(UInt16(2)); transcript.put(Int32(-223))
+        transcript.put(UInt16(0)); transcript.put(UInt16(0)); transcript.put(UInt16(2)); transcript.put(UInt16(2)); transcript.put(Int32(0))
+        for value in UInt8(91)...94 { transcript.append(contentsOf: [value, 0, 0, 0]) }
 
         let expected: [[UInt8]] = [
             Array(1...16),
@@ -187,11 +195,12 @@ struct WindowVideoCheck {
             Array(1...12) + [9, 10, 11, 12],
             Array(1...9) + [33, 44, 12, 9, 10, 11, 12],
             Array(1...9) + [33, 44, 12, 55, 66, 11, 12],
-            Array(1...9) + [33, 44, 12, 55, 66, 77, 88]
+            Array(1...9) + [33, 44, 12, 55, 66, 77, 88],
+            Array(91...94)
         ]
         let damage: [CGRect?] = [nil, CGRect(x: 0, y: 1, width: 4, height: 3),
                                  CGRect(x: 0, y: 0, width: 4, height: 3), CGRect(x: 1, y: 2, width: 2, height: 1),
-                                 CGRect(x: 0, y: 3, width: 2, height: 1), CGRect(x: 2, y: 3, width: 2, height: 1)]
+                                 CGRect(x: 0, y: 3, width: 2, height: 1), CGRect(x: 2, y: 3, width: 2, height: 1), nil]
         func matches(_ frame: DesktopFrame, index: Int) -> Bool {
             guard expected.indices.contains(index), frame.changedPixels == damage[index],
                   let source = frame.image.dataProvider?.data else { return false }
@@ -278,6 +287,149 @@ struct WindowVideoCheck {
             }
         }
         print("RFB pipelined requests, resize, continuous updates, and fallback passed.")
+    }
+
+    @MainActor
+    static func checkWindowScrollNegotiation() async throws {
+        var transcript = rfbVersion
+        transcript.append(contentsOf: [1, 1, 0, 0, 0, 0])
+        transcript.put(UInt16(640))
+        transcript.put(UInt16(480))
+        transcript.append(pixelFormat)
+        transcript.put(UInt32(0))
+        for hostSupportsPixelScroll in [false, true] {
+            var server = transcript
+            if hostSupportsPixelScroll { server.append(windowScrollMessage) }
+            let fixture = VideoFixture(server)
+            var confirmed = false
+            do {
+                try await RFBClient(wire: fixture).run(password: "", windowHost: true,
+                    pixelScrollAvailable: { confirmed = true }, connected: { _ in }, frame: { _ in })
+            } catch is EndOfVideoFixture {}
+            let encodingList = fixture.sent.first { $0.first == 2 }
+            guard let encodingList, encodingList.count >= 8,
+                  stride(from: 4, to: encodingList.count, by: 4).contains(where: {
+                      encodingList.number($0, as: Int32.self) == windowScrollEncoding
+                  }),
+                  confirmed == hostSupportsPixelScroll else {
+                throw RemoteError("The client did not negotiate pixel scrolling correctly.")
+            }
+        }
+        let message = pixelScrollMessage(x: 285, y: 100, deltaX: -5, deltaY: 7)
+        guard message == Data([windowScrollMessage, 1, 29, 0, 100, 255, 251, 0, 7]) else {
+            throw RemoteError("The pixel scroll message changed the direction or position of the scroll.")
+        }
+        print("Window trackpad scroll capability, compatibility, and signed deltas passed.")
+    }
+
+    @MainActor
+    static func checkWindowDiagnostics() async throws {
+        var transcript = rfbVersion
+        transcript.append(contentsOf: [1, 1, 0, 0, 0, 0])
+        transcript.put(UInt16(640))
+        transcript.put(UInt16(480))
+        transcript.append(pixelFormat)
+        transcript.put(UInt32(0))
+        let build = WindowBuildInfo(version: "0.2.31", build: "33", buildID: "test")
+        let buildPayload = try JSONEncoder().encode(build)
+        transcript.append(contentsOf: [windowDiagnosticsMessage, 0])
+        transcript.put(UInt32(buildPayload.count))
+        transcript.append(buildPayload)
+        transcript.append(contentsOf: [windowDiagnosticsMessage, 1])
+        transcript.put(UInt32(42))
+        transcript.put(UInt64(1_000))
+        var events: [WindowDiagnosticEvent] = []
+        let fixture = VideoFixture(transcript)
+        do {
+            try await RFBClient(wire: fixture).run(password: "", windowHost: true,
+                windowDiagnostics: { events.append($0) }, connected: { _ in }, frame: { _ in })
+        } catch is EndOfVideoFixture {}
+        guard let encodings = fixture.sent.first(where: { $0.first == 2 }),
+              stride(from: 4, to: encodings.count, by: 4).contains(where: {
+                  encodings.number($0, as: Int32.self) == windowDiagnosticsEncoding
+              }),
+              events == [.hostBuild(build), .probeReply(sequence: 42, inputsReceived: 1_000)],
+              windowDiagnosticProbe(42) == Data([windowDiagnosticsMessage, 1, 0, 0, 0, 42]) else {
+            throw RemoteError("Window build or active-session probe did not round trip.")
+        }
+        for status in [WindowHostStatus.rejected, .temporarilyUnavailable] {
+            let reason = Data("Unavailable".utf8)
+            var reply = Data([status.rawValue])
+            reply.put(UInt32(reason.count))
+            reply.append(reason)
+            do {
+                try await readHostStatus(VideoFixture(reply))
+                throw RemoteError("An unavailable window was accepted.")
+            } catch let error as WindowHostRejection {
+                guard error.message == "Unavailable", error.isTemporary == (status == .temporarilyUnavailable) else {
+                    throw RemoteError("The Host reply did not preserve whether a window can reappear.")
+                }
+            }
+        }
+        print("Window build, active-session probes, and temporary-window status passed.")
+    }
+
+    @MainActor
+    static func checkTextStream() async throws {
+        let width = 128
+        let height = 96
+        let encoder = WindowTextEncoder(width: width, height: height)
+        let rowBytes = width * 4
+        let first = Data((0..<height).flatMap { y in
+            (0..<width).flatMap { x in [UInt8(y), UInt8(x % 8), 45, 255] }
+        })
+        var scrolled = Data(first.dropFirst(rowBytes * 4))
+        scrolled.append(Data(repeating: 200, count: rowBytes * 4))
+        var edited = scrolled
+        edited.replaceSubrange(513..<516, with: [81, 70, 60])
+        var seed: UInt32 = 36
+        let noisy = Data((0..<first.count).map { _ in
+            seed = 1_664_525 &* seed &+ 1_013_904_223
+            return UInt8(seed >> 24)
+        })
+        guard let initialUpdate = try await encoder.update(first),
+              let scrollUpdate = try await encoder.update(scrolled),
+              let editUpdate = try await encoder.update(edited),
+              try await encoder.update(edited) == nil,
+              let noisyUpdate = try await encoder.update(noisy),
+              initialUpdate.number(12, as: Int32.self) == 6,
+              scrollUpdate.number(12, as: Int32.self) == 1,
+              noisyUpdate.number(12, as: Int32.self) == 0,
+              scrollUpdate.count < initialUpdate.count,
+              editUpdate.count < initialUpdate.count else {
+            throw RemoteError("Text updates did not compress, reuse the scroll, skip an idle frame, and fall back to raw as expected.")
+        }
+
+        var transcript = rfbVersion
+        transcript.append(contentsOf: [1, 1, 0, 0, 0, 0])
+        transcript.put(UInt16(8))
+        transcript.put(UInt16(8))
+        transcript.append(pixelFormat)
+        transcript.put(UInt32(0))
+        transcript.append(WindowTextEncoder.startMessage(width: width, height: height))
+        for update in [initialUpdate, scrollUpdate, editUpdate, noisyUpdate] { transcript.append(update) }
+        let resized = Data(repeating: 31, count: 32 * 32 * 4)
+        let resizedEncoder = WindowTextEncoder(width: 32, height: 32)
+        guard let resizedUpdate = try await resizedEncoder.update(resized) else {
+            throw RemoteError("No initial update after resize.")
+        }
+        transcript.append(WindowTextEncoder.startMessage(width: 32, height: 32))
+        transcript.append(resizedUpdate)
+
+        var frames: [DesktopFrame] = []
+        var codecs: [String] = []
+        let wire = VideoFixture(transcript)
+        do {
+            try await RFBClient(wire: wire).run(password: "", windowHost: true, preferText: true,
+                windowCodec: { codecs.append($0) }, connected: { _ in }, frame: { frames.append($0) })
+        } catch is EndOfVideoFixture {}
+        guard codecs == [localized("文本 · 无损")],
+              wire.sent.filter({ $0.count == 10 && $0.first == 3 }).count == 1,
+              frames.map(\.width) == [width, width, width, width, 32],
+              frames.compactMap({ $0.image.dataProvider?.data.map { $0 as Data } }) == [first, scrolled, edited, noisy, resized] else {
+            throw RemoteError("The push stream changed pixels or sent extra requests across a resize.")
+        }
+        print("Text stream: \(initialUpdate.count) bytes full, \(scrollUpdate.count) scrolling, \(editUpdate.count) small edit. All pixels matched.")
     }
 
     static func writePreview(_ image: CGImage, nextTo input: String) throws {

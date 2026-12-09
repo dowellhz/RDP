@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 struct ManagedMac: Identifiable, Codable {
     var id = UUID()
@@ -495,11 +496,34 @@ enum RemoteAdmin {
         watchdog.activate()
         defer { watchdog.cancel() }
 
-        let code: Int32 = try await withCheckedThrowingContinuation { continuation in
-            child.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
-            do { try child.run() }
-            catch { continuation.resume(throwing: error) }
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        let code: Int32 = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                child.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
+                let aborted = cancelled.withLock { isCancelled -> Bool in
+                    guard !isCancelled, !Task.isCancelled else {
+                        isCancelled = true
+                        return true
+                    }
+                    do {
+                        try child.run()
+                        return false
+                    } catch {
+                        continuation.resume(throwing: error)
+                        return false
+                    }
+                }
+                if aborted {
+                    continuation.resume(throwing: CancellationError())
+                }
+            }
+        } onCancel: {
+            cancelled.withLock { isCancelled in
+                isCancelled = true
+                if child.isRunning { child.terminate() }
+            }
         }
+        try Task.checkCancellation()
         try output.seek(toOffset: 0)
         let limit = 512_000
         let data = try output.read(upToCount: limit + 1) ?? Data()

@@ -19,6 +19,7 @@ class RemoteDisplay: NSView {
         didSet {
             let resized = oldValue?.width != frameImage?.width || oldValue?.height != frameImage?.height
             if resized {
+                cancelPointerMove()
                 pan = clamped(pan)
                 window?.invalidateCursorRects(for: self)
             }
@@ -42,7 +43,16 @@ class RemoteDisplay: NSView {
     }
     var send: ((Data) -> Void)? {
         didSet {
+            if send == nil { cancelPointerMove() }
             if (oldValue == nil) != (send == nil) { window?.invalidateCursorRects(for: self) }
+        }
+    }
+    var supportsPixelScrolling = false {
+        didSet {
+            if oldValue != supportsPixelScrolling {
+                scrollRemainder = 0
+                pixelScrollRemainder = .zero
+            }
         }
     }
     var onFrameDrawn: (() -> Void)?
@@ -61,6 +71,8 @@ class RemoteDisplay: NSView {
     private var buttons: UInt8 = 0
     private var lastPoint: (UInt16, UInt16)?
     private var scrollRemainder: CGFloat = 0
+    private var pixelScrollRemainder = CGPoint.zero
+    private var pointerMove: Task<Void, Never>?
     private var tracking: NSTrackingArea?
 
     var hasHeldInput: Bool { buttons != 0 || !keys.isEmpty || !modifierDown.isEmpty }
@@ -68,6 +80,7 @@ class RemoteDisplay: NSView {
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
     var alignsFitToPixels: Bool { false }
+    var coalescesPointerMoves: Bool { false }
 
     private var imageSize: CGSize {
         guard let frameImage else { return .zero }
@@ -178,16 +191,27 @@ class RemoteDisplay: NSView {
         super.updateTrackingAreas()
     }
 
-    private func pointer(_ event: NSEvent, button: UInt8 = 0, down: Bool? = nil) {
-        guard let frameImage else { return }
+    private func remotePoint(for event: NSEvent, allowOutside: Bool = false) -> (UInt16, UInt16)? {
+        guard let frameImage else { return nil }
         let point = convert(event.locationInWindow, from: nil)
         let rect = imageRect
-        guard rect.width > 0, rect.height > 0, rect.contains(point) || buttons != 0 else { return }
+        guard rect.width > 0, rect.height > 0, rect.contains(point) || allowOutside else { return nil }
         let x = UInt16(max(0, min(frameImage.width - 1, Int((point.x - rect.minX) / rect.width * CGFloat(frameImage.width)))))
         let y = UInt16(max(0, min(frameImage.height - 1, Int((point.y - rect.minY) / rect.height * CGFloat(frameImage.height)))))
+        return (x, y)
+    }
+
+    private func cancelPointerMove() {
+        pointerMove?.cancel()
+        pointerMove = nil
+    }
+
+    private func pointer(_ event: NSEvent, button: UInt8 = 0, down: Bool? = nil) {
+        guard let send, let (x, y) = remotePoint(for: event, allowOutside: buttons != 0) else { return }
+        cancelPointerMove()
         lastPoint = (x, y)
         if let down { buttons = down ? buttons | button : buttons & ~button }
-        send?(pointerMessage(buttons, x: x, y: y))
+        send(pointerMessage(buttons, x: x, y: y))
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -211,7 +235,18 @@ class RemoteDisplay: NSView {
     override func otherMouseUp(with event: NSEvent) {
         if event.buttonNumber == 2 { pointer(event, button: 2, down: false) }
     }
-    override func mouseMoved(with event: NSEvent) { pointer(event) }
+    override func mouseMoved(with event: NSEvent) {
+        guard coalescesPointerMoves, buttons == 0 else { pointer(event); return }
+        guard send != nil, let point = remotePoint(for: event) else { return }
+        lastPoint = point
+        guard pointerMove == nil else { return }
+        pointerMove = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            pointerMove = nil
+            if let (x, y) = lastPoint { send?(pointerMessage(0, x: x, y: y)) }
+        }
+    }
     override func mouseDragged(with event: NSEvent) {
         if let previous = dragPoint {
             let point = convert(event.locationInWindow, from: nil)
@@ -233,23 +268,44 @@ class RemoteDisplay: NSView {
             refreshViewport()
             return
         }
-        guard imageRect.contains(convert(event.locationInWindow, from: nil)) else { return }
-        pointer(event)
-        guard let (x, y) = lastPoint else { return }
+        guard let send, let (x, y) = remotePoint(for: event) else { return }
+        if supportsPixelScrolling && event.hasPreciseScrollingDeltas {
+            if event.phase.contains(.began) { pixelScrollRemainder = .zero }
+            pixelScrollRemainder.x += event.scrollingDeltaX
+            pixelScrollRemainder.y += event.scrollingDeltaY
+            let deltaX = Int16(clamping: Int(pixelScrollRemainder.x))
+            let deltaY = Int16(clamping: Int(pixelScrollRemainder.y))
+            pixelScrollRemainder.x.formTruncatingRemainder(dividingBy: 1)
+            pixelScrollRemainder.y.formTruncatingRemainder(dividingBy: 1)
+            guard deltaX != 0 || deltaY != 0 else { return }
+            cancelPointerMove()
+            lastPoint = (x, y)
+            send(pixelScrollMessage(x: x, y: y, deltaX: deltaX, deltaY: deltaY))
+            return
+        }
+        if event.phase.contains(.began) { scrollRemainder = 0 }
         scrollRemainder += event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / 12 : event.scrollingDeltaY
         let steps = Int(scrollRemainder)
         scrollRemainder -= CGFloat(steps)
+        guard steps != 0 else { return }
+        cancelPointerMove()
+        lastPoint = (x, y)
         let mask: UInt8 = steps > 0 ? 8 : 16
+        let press = pointerMessage(buttons | mask, x: x, y: y)
+        let release = pointerMessage(buttons, x: x, y: y)
+        var message = Data()
         for _ in 0..<min(12, abs(steps)) {
-            send?(pointerMessage(buttons | mask, x: x, y: y))
-            send?(pointerMessage(buttons, x: x, y: y))
+            message.append(press)
+            message.append(release)
         }
+        send(message)
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.modifierFlags.contains(.command), window?.firstResponder === self else { return false }
         // Keep the usual window close and application quit shortcuts local.
-        if ["w", "q", "1"].contains(event.charactersIgnoringModifiers?.lowercased() ?? "") { return false }
+        if event.modifierFlags.intersection([.shift, .option, .control]).isEmpty,
+           ["w", "q", "1"].contains(event.charactersIgnoringModifiers?.lowercased() ?? "") { return false }
         if event.modifierFlags.contains(.control), event.charactersIgnoringModifiers?.lowercased() == "f" { return false }
         guard send != nil else { return false }
         keyDown(with: event)
@@ -312,6 +368,7 @@ class RemoteDisplay: NSView {
     }
 
     func releaseInput() {
+        cancelPointerMove()
         for symbol in keys.values.joined() { send?(keyMessage(symbol, down: false)) }
         for code in modifierDown {
             if let symbol = modifierKeys[code] { send?(keyMessage(symbol, down: false)) }
@@ -320,7 +377,9 @@ class RemoteDisplay: NSView {
         modifierDown.removeAll()
         if buttons != 0, let (x, y) = lastPoint { send?(pointerMessage(0, x: x, y: y)) }
         buttons = 0
+        lastPoint = nil
         scrollRemainder = 0
+        pixelScrollRemainder = .zero
         dragPoint = nil
     }
 }

@@ -2,6 +2,7 @@ import AppKit
 
 final class WindowTextDisplay: RemoteDisplay, NSTextInputClient {
     override var alignsFitToPixels: Bool { true }
+    override var coalescesPointerMoves: Bool { true }
 
     var usesLocalInput = true {
         didSet {
