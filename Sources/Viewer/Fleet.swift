@@ -3,26 +3,28 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, @preconcurrency NetServiceBrowserDelegate, @preconcurrency NetServiceDelegate {
-    private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1050, height: 665),
+    private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 680),
                                   styleMask: [.titled, .closable, .resizable, .miniaturizable],
                                   backing: .buffered, defer: false)
     private let devices = NSTableView()
     private let tasks = NSTableView()
     private let filter = NSSearchField()
     private let group = NSPopUpButton()
-    private let taskResults = TaskResultsPanel()
+    private var taskResults: TaskResultsPanel!
     private let status = NSTextField(labelWithString: "")
     private let actions = NSPopUpButton()
     private let deviceName = NSTextField(labelWithString: "")
     private let deviceAddress = NSTextField(labelWithString: "")
-    private let deviceGroup = NSTextField(labelWithString: "")
-    private let deviceSSH = NSTextField(labelWithString: "")
-    private let deviceNotes = NSTextField(labelWithString: "")
+    private let detailTitle = NSTextField(labelWithString: "")
+    private let detailStatusDot = NSImageView()
+    private let detailStatusLabel = NSTextField(labelWithString: "")
+    private let deviceInfoStack = NSStackView()
     private let deviceImage = NSImageView()
     private let macMiniImage = NSImage(contentsOfFile:
         "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/com.apple.macmini-2020.icns")
-    private var deviceMetadata: NSGridView!
+    private var deviceInfoCard: NSView!
     private var deviceButtons: [NSControl] = []
+    private var deviceEditButton: FleetButton!
     private var deviceMenuButton: FleetButton!
     private var otherConnectionButton: FleetButton!
     private var remoteWindowButton: FleetButton!
@@ -62,7 +64,7 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         self.focusConnection = focusConnection
         super.init()
         window.title = localized("设备与任务")
-        window.minSize = NSSize(width: 900, height: 600)
+        window.minSize = NSSize(width: 960, height: 610)
         window.isReleasedWhenClosed = false
         makeLayout()
         load()
@@ -129,8 +131,8 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     }
 
     private func button(_ title: String, _ action: Selector, kind: FleetButton.Kind = .plain,
-                        symbol: String? = nil) -> FleetButton {
-        FleetButton(title, kind: kind, symbol: symbol, target: self, action: action)
+                        symbol: String? = nil, compact: Bool = false) -> FleetButton {
+        FleetButton(title, kind: kind, symbol: symbol, compact: compact, target: self, action: action)
     }
 
     private func stack(_ views: [NSView], vertical: Bool = false, spacing: CGFloat = 10) -> NSStackView {
@@ -158,15 +160,16 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(key))
             column.title = localized(key)
             column.width = width
-            column.minWidth = key == "最近诊断" ? 82 : 54
+            column.minWidth = key == "状态" ? 72 : 54
             column.resizingMask = .autoresizingMask
             table.addTableColumn(column)
         }
         table.delegate = self
         table.dataSource = self
         table.style = .plain
-        table.rowHeight = table === devices ? 37 : 32
-        table.intercellSpacing = NSSize(width: 10, height: 2)
+        table.rowHeight = table === devices ? 52 : 34
+        table.intercellSpacing = NSSize(width: 10, height: table === devices ? 3 : 2)
+        if table === devices { table.headerView = nil }
         table.backgroundColor = .clear
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         let scroll = NSScrollView()
@@ -180,136 +183,223 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     private func makeLayout() {
         window.backgroundColor = .fleetBackground
         window.titlebarAppearsTransparent = true
-        let quickButton = button(localized("快速连接"), #selector(openQuick), symbol: "arrow.up.right")
+        let quickButton = button(localized("快速连接"), #selector(openQuick), symbol: "arrow.up.right", compact: true)
         let titleAction = NSTitlebarAccessoryViewController()
         titleAction.layoutAttribute = .right
         quickButton.frame = CGRect(origin: .zero, size: quickButton.intrinsicContentSize)
         titleAction.view = quickButton
         window.addTitlebarAccessoryViewController(titleAction)
 
+        let sidebar = makeSidebar()
+        let verticalDivider = NSBox()
+        verticalDivider.boxType = .separator
+        let detail = makeDetailPanel()
+
+        let root = window.contentView!
+        for view in [sidebar, verticalDivider, detail] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(view)
+        }
+        let sidebarWidth = sidebar.widthAnchor.constraint(equalTo: root.widthAnchor, multiplier: 0.37)
+        sidebarWidth.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            sidebar.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+            sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18),
+            sidebar.widthAnchor.constraint(greaterThanOrEqualToConstant: 345),
+            sidebar.widthAnchor.constraint(lessThanOrEqualToConstant: 430),
+            sidebarWidth,
+
+            verticalDivider.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: 18),
+            verticalDivider.topAnchor.constraint(equalTo: root.topAnchor),
+            verticalDivider.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            verticalDivider.widthAnchor.constraint(equalToConstant: 1),
+
+            detail.leadingAnchor.constraint(equalTo: verticalDivider.trailingAnchor, constant: 20),
+            detail.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
+            detail.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+            detail.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18)
+        ])
+    }
+
+    private func makeSidebar() -> NSView {
         status.font = .systemFont(ofSize: 13)
         status.textColor = .secondaryLabelColor
         status.lineBreakMode = .byTruncatingTail
-        let heading = stack([label(localized("远程设备"), size: 27, weight: .bold), status], vertical: true, spacing: 3)
-        let top = stack([heading, NSView(), button(localized("发现设备"), #selector(discover)),
-                         button(localized("添加设备"), #selector(add), kind: .secondary, symbol: "plus")], spacing: 12)
+        status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let heading = label(localized("远程设备"), size: 22, weight: .bold)
+        heading.setContentHuggingPriority(.required, for: .horizontal)
+        let discoverButton = button(localized("发现设备"), #selector(discover),
+                                    symbol: "dot.radiowaves.left.and.right", compact: true)
+        let addButton = button(localized("添加设备"), #selector(add), kind: .secondary, symbol: "plus", compact: true)
+        let header = stack([heading, status, NSView(), discoverButton, addButton], spacing: 6)
 
-        let deviceSection = makeDeviceList()
-        let inspector = makeInspector()
-        let upper = columns(left: deviceSection, right: inspector, leftRatio: 0.55, spacing: 31)
-        upper.heightAnchor.constraint(greaterThanOrEqualToConstant: 237).isActive = true
-
-        taskCancelButton = button(localized("取消待运行任务"), #selector(cancelJob))
-        taskExportButton = button(localized("导出结果"), #selector(exportResults))
-        let history = stack([label(localized("任务记录"), size: 22, weight: .bold), NSView(),
-                             taskCancelButton, taskExportButton], spacing: 14)
-        let lower = makeTaskPanels()
-        lower.heightAnchor.constraint(greaterThanOrEqualToConstant: 153).isActive = true
-
-        let content = stack([top, upper, history, lower], vertical: true, spacing: 13)
-        content.setCustomSpacing(20, after: top)
-        content.setCustomSpacing(23, after: upper)
-        content.translatesAutoresizingMaskIntoConstraints = false
-        let root = window.contentView!
-        root.addSubview(content)
-        NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
-            content.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
-            content.topAnchor.constraint(equalTo: root.topAnchor, constant: 15),
-            content.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18),
-            top.widthAnchor.constraint(equalTo: content.widthAnchor),
-            upper.widthAnchor.constraint(equalTo: content.widthAnchor),
-            history.widthAnchor.constraint(equalTo: content.widthAnchor),
-            lower.widthAnchor.constraint(equalTo: content.widthAnchor)
-        ])
-        let height = upper.heightAnchor.constraint(equalTo: root.heightAnchor, multiplier: 0.43)
-        height.priority = .defaultHigh
-        height.isActive = true
-    }
-
-    private func makeDeviceList() -> NSView {
         filter.placeholderString = localized("搜索设备、地址或标签")
         filter.delegate = self
         filter.setContentHuggingPriority(.defaultLow, for: .horizontal)
         group.target = self
         group.action = #selector(refilter)
-        group.widthAnchor.constraint(equalToConstant: 132).isActive = true
-        let filters = stack([filter, group], spacing: 12)
+        group.widthAnchor.constraint(equalToConstant: 108).isActive = true
+        let filters = stack([filter, group], spacing: 10)
+
         devices.allowsMultipleSelection = true
         devices.registerForDraggedTypes([.fileURL])
         devices.target = self
         devices.doubleAction = #selector(control)
-        let deviceScroll = scroll(devices, columns: [("设备", 192), ("地址与端口", 165), ("最近诊断", 111)])
+        let deviceScroll = scroll(devices, columns: [("设备", 320)])
         let devicePanel = scrollPanel(deviceScroll)
-        let panel = stack([filters, devicePanel], vertical: true, spacing: 10)
-        filters.widthAnchor.constraint(equalTo: panel.widthAnchor).isActive = true
-        devicePanel.widthAnchor.constraint(equalTo: panel.widthAnchor).isActive = true
-        devicePanel.heightAnchor.constraint(greaterThanOrEqualToConstant: 125).isActive = true
+        devicePanel.heightAnchor.constraint(greaterThanOrEqualToConstant: 145).isActive = true
+        devicePanel.setContentHuggingPriority(.defaultLow, for: .vertical)
         emptyDevices = fleetEmptyState(symbol: "desktopcomputer", text: localized("暂无设备"), overlaying: devicePanel)
-        return panel
+
+        let divider = NSBox()
+        divider.boxType = .separator
+
+        let inspector = makeInspector()
+        let sidebar = stack([header, filters, devicePanel, divider, inspector], vertical: true, spacing: 12)
+        sidebar.setCustomSpacing(10, after: filters)
+        for item in [header, filters, devicePanel, divider, inspector] {
+            item.widthAnchor.constraint(equalTo: sidebar.widthAnchor).isActive = true
+        }
+        let deviceHeight = devicePanel.heightAnchor.constraint(equalTo: sidebar.heightAnchor, multiplier: 0.44)
+        deviceHeight.priority = .defaultHigh
+        deviceHeight.isActive = true
+        return sidebar
     }
 
     private func makeInspector() -> NSView {
-        deviceName.font = .systemFont(ofSize: 23, weight: .semibold)
-        deviceAddress.font = .systemFont(ofSize: 14)
+        deviceName.font = .systemFont(ofSize: 17, weight: .semibold)
+        deviceAddress.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
         deviceAddress.textColor = .secondaryLabelColor
-        for field in [deviceName, deviceAddress, deviceGroup, deviceSSH, deviceNotes] {
+        for field in [deviceName, deviceAddress] {
             field.lineBreakMode = .byTruncatingTail
             field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
-        deviceNotes.font = .systemFont(ofSize: 12)
-        deviceNotes.textColor = .secondaryLabelColor
 
-        let metadata = NSGridView(views: [
-            [label(localized("分组"), size: 13, color: .secondaryLabelColor), deviceGroup],
-            [label(localized("SSH 账号"), size: 13, color: .secondaryLabelColor), deviceSSH]
-        ])
-        metadata.columnSpacing = 16
-        metadata.rowSpacing = 3
-        metadata.column(at: 0).xPlacement = .leading
-        deviceMetadata = metadata
-        let texts = stack([deviceName, deviceAddress, metadata, deviceNotes], vertical: true, spacing: 5)
-        texts.setCustomSpacing(9, after: deviceAddress)
-        deviceImage.symbolConfiguration = .init(pointSize: 54, weight: .light, scale: .large)
+        let texts = stack([deviceName, deviceAddress], vertical: true, spacing: 2)
+        texts.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        deviceImage.symbolConfiguration = .init(pointSize: 36, weight: .light, scale: .large)
         deviceImage.contentTintColor = .secondaryLabelColor
         deviceImage.imageScaling = .scaleProportionallyDown
-        deviceImage.widthAnchor.constraint(equalToConstant: 85).isActive = true
-        deviceImage.heightAnchor.constraint(equalToConstant: 70).isActive = true
-        deviceMenuButton = button(localized("设备设置"), #selector(showDeviceMenu(_:)), symbol: "ellipsis")
-        deviceMenuButton.imagePosition = .imageTrailing
+        deviceImage.widthAnchor.constraint(equalToConstant: 46).isActive = true
+        deviceImage.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        deviceEditButton = button(localized("设备设置"), #selector(edit), symbol: "gearshape", compact: true)
+        deviceEditButton.toolTip = localized("编辑设备")
+        deviceMenuButton = button("", #selector(showDeviceMenu(_:)), symbol: "ellipsis", compact: true)
         deviceMenuButton.toolTip = localized("编辑设备资料或移除设备")
-        let hero = stack([deviceImage, texts, NSView(), deviceMenuButton], spacing: 10)
-        hero.alignment = .top
+        let hero = stack([deviceImage, texts, NSView(), deviceEditButton, deviceMenuButton], spacing: 6)
+        hero.alignment = .centerY
 
-        let control = button(localized("控制桌面"), #selector(control), kind: .primary)
+        deviceInfoStack.orientation = .vertical
+        deviceInfoStack.alignment = .leading
+        deviceInfoStack.spacing = 6
+        deviceInfoStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let flippedContainer = FlippedContentView()
+        flippedContainer.translatesAutoresizingMaskIntoConstraints = false
+        flippedContainer.addSubview(deviceInfoStack)
+
+        let infoScroll = NSScrollView()
+        infoScroll.documentView = flippedContainer
+        infoScroll.hasVerticalScroller = true
+        infoScroll.drawsBackground = false
+        infoScroll.borderType = .noBorder
+        infoScroll.translatesAutoresizingMaskIntoConstraints = false
+
+        let card = NSBox()
+        card.boxType = .custom
+        card.cornerRadius = 10
+        card.borderWidth = 1
+        card.borderColor = .fleetBorder
+        card.fillColor = .fleetSurface
+        card.titlePosition = .noTitle
+        card.contentViewMargins = .zero
+        card.heightAnchor.constraint(greaterThanOrEqualToConstant: 145).isActive = true
+        let cardHost = card.contentView!
+        cardHost.addSubview(infoScroll)
+        NSLayoutConstraint.activate([
+            infoScroll.leadingAnchor.constraint(equalTo: cardHost.leadingAnchor, constant: 10),
+            infoScroll.trailingAnchor.constraint(equalTo: cardHost.trailingAnchor, constant: -10),
+            infoScroll.topAnchor.constraint(equalTo: cardHost.topAnchor, constant: 8),
+            infoScroll.bottomAnchor.constraint(equalTo: cardHost.bottomAnchor, constant: -8),
+            flippedContainer.widthAnchor.constraint(equalTo: infoScroll.contentView.widthAnchor),
+            deviceInfoStack.leadingAnchor.constraint(equalTo: flippedContainer.leadingAnchor),
+            deviceInfoStack.trailingAnchor.constraint(equalTo: flippedContainer.trailingAnchor),
+            deviceInfoStack.topAnchor.constraint(equalTo: flippedContainer.topAnchor),
+            deviceInfoStack.bottomAnchor.constraint(equalTo: flippedContainer.bottomAnchor)
+        ])
+        deviceInfoCard = card
+
+        let inspector = stack([hero, card], vertical: true, spacing: 10)
+        hero.widthAnchor.constraint(equalTo: inspector.widthAnchor).isActive = true
+        card.widthAnchor.constraint(equalTo: inspector.widthAnchor).isActive = true
+        return inspector
+    }
+
+    private func makeDetailPanel() -> NSView {
+        detailTitle.font = .systemFont(ofSize: 24, weight: .bold)
+        detailTitle.lineBreakMode = .byTruncatingTail
+        detailTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        detailStatusDot.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)
+        detailStatusDot.symbolConfiguration = .init(pointSize: 8, weight: .regular)
+        detailStatusLabel.font = .systemFont(ofSize: 13)
+        detailStatusLabel.textColor = .secondaryLabelColor
+        let detailStatus = stack([detailStatusDot, detailStatusLabel], spacing: 5)
+        let detailHeader = stack([detailTitle, detailStatus, NSView()], spacing: 12)
+
+        let control = button(localized("控制桌面"), #selector(control), kind: .primary, symbol: "display", compact: true)
         control.toolTip = localized("打开完整远程桌面并使用本机鼠标和键盘操作")
-        control.widthAnchor.constraint(greaterThanOrEqualToConstant: 86).isActive = true
-        let observe = button(localized("查看桌面"), #selector(observe))
+        let observe = button(localized("查看桌面"), #selector(observe), kind: .secondary, symbol: "eye", compact: true)
         observe.toolTip = localized("只查看远端桌面画面，支持同时查看多台设备")
-        otherConnectionButton = button(localized("其他连接"), #selector(showOtherConnections(_:)), symbol: "chevron.down")
+        remoteWindowButton = button(localized("打开远端窗口"), #selector(sshWindow),
+                                    kind: .secondary, symbol: "macwindow", compact: true)
+        remoteWindowButton.toolTip = localized("选择远端 Mac 上已打开的应用窗口，在本机独立显示")
+        otherConnectionButton = button(localized("其他连接"), #selector(showOtherConnections(_:)),
+                                       symbol: "chevron.down", compact: true)
         otherConnectionButton.imagePosition = .imageTrailing
         otherConnectionButton.toolTip = localized("通过 SSH 连接，或在苹果屏幕共享中打开")
-        let sessionActions = stack([control, observe, otherConnectionButton], spacing: 8)
-        remoteWindowButton = button(localized("打开远端窗口"), #selector(sshWindow), symbol: "macwindow")
-        remoteWindowButton.toolTip = localized("选择远端 Mac 上已打开的应用窗口，在本机独立显示")
+        let connectionBar = stack([control, observe, remoteWindowButton, otherConnectionButton, NSView()], spacing: 8)
+        let connectionDivider = NSBox()
+        connectionDivider.boxType = .separator
+        deviceButtons = [control, observe, actions]
 
         configureTaskPicker()
-        runTaskButton = button(localized("运行"), #selector(performAction))
-        scheduleTaskButton = button(localized("定时"), #selector(schedule))
-        let jobTemplates = button(localized("模板"), #selector(templates))
-        let taskActions = stack([actions, NSView(), runTaskButton, scheduleTaskButton, jobTemplates], spacing: 5)
-        let taskSection = stack([label(localized("管理任务"), size: 14, weight: .semibold), taskActions], vertical: true, spacing: 5)
-        taskActions.widthAnchor.constraint(equalTo: taskSection.widthAnchor).isActive = true
-        let separator = NSBox()
-        separator.boxType = .separator
-        let inspector = stack([hero, sessionActions, remoteWindowButton, separator, taskSection, NSView()], vertical: true, spacing: 9)
-        inspector.setCustomSpacing(13, after: hero)
-        inspector.setCustomSpacing(13, after: remoteWindowButton)
-        for item in [hero, separator, taskSection] {
-            item.widthAnchor.constraint(equalTo: inspector.widthAnchor).isActive = true
+        actions.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        runTaskButton = button(localized("运行"), #selector(performAction), kind: .secondary, symbol: "play", compact: true)
+        scheduleTaskButton = button(localized("定时"), #selector(schedule), kind: .secondary, symbol: "clock", compact: true)
+        let jobTemplates = button(localized("模板"), #selector(templates), kind: .secondary, symbol: "doc.text", compact: true)
+        let taskHeader = stack([label(localized("管理任务"), size: 17, weight: .semibold), NSView(), jobTemplates], spacing: 10)
+        let taskControls = stack([actions, runTaskButton, scheduleTaskButton], spacing: 8)
+        let taskSection = stack([taskHeader, taskControls], vertical: true, spacing: 10)
+        taskHeader.widthAnchor.constraint(equalTo: taskSection.widthAnchor).isActive = true
+        taskControls.widthAnchor.constraint(equalTo: taskSection.widthAnchor).isActive = true
+
+        taskCancelButton = button(localized("取消待运行任务"), #selector(cancelJob), compact: true)
+        let historyHeader = stack([label(localized("任务记录"), size: 17, weight: .semibold), NSView(), taskCancelButton], spacing: 10)
+        let taskScroll = scroll(tasks, columns: [("计划时间", 165), ("任务", 140), ("目标", 100), ("状态", 95)])
+        let taskPanel = scrollPanel(taskScroll)
+        taskPanel.heightAnchor.constraint(greaterThanOrEqualToConstant: 125).isActive = true
+        emptyTasks = fleetEmptyState(symbol: "tray", text: localized("暂无任务记录"), overlaying: taskPanel)
+        let historySection = stack([historyHeader, taskPanel], vertical: true, spacing: 8)
+        historyHeader.widthAnchor.constraint(equalTo: historySection.widthAnchor).isActive = true
+        taskPanel.widthAnchor.constraint(equalTo: historySection.widthAnchor).isActive = true
+
+        taskExportButton = button(localized("导出结果"), #selector(exportResults),
+                                  symbol: "square.and.arrow.up", compact: true)
+        let results = TaskResultsPanel(trailingAction: taskExportButton)
+        results.setContentHuggingPriority(.defaultLow, for: .vertical)
+        taskResults = results
+
+        let detail = stack([detailHeader, connectionBar, connectionDivider, taskSection, historySection, results],
+                           vertical: true, spacing: 14)
+        detail.setCustomSpacing(10, after: detailHeader)
+        for item in [detailHeader, connectionBar, connectionDivider, taskSection, historySection, results] {
+            item.widthAnchor.constraint(equalTo: detail.widthAnchor).isActive = true
         }
-        deviceButtons = [control, observe, actions]
-        return inspector
+        let historyHeight = taskPanel.heightAnchor.constraint(equalTo: detail.heightAnchor, multiplier: 0.27)
+        historyHeight.priority = .defaultHigh
+        historyHeight.isActive = true
+        return detail
     }
 
     private func configureTaskPicker() {
@@ -342,13 +432,6 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         scheduleTaskButton.toolTip = hint
     }
 
-    private func makeTaskPanels() -> NSView {
-        let taskScroll = scroll(tasks, columns: [("计划时间", 146), ("任务", 142), ("目标", 75), ("状态", 80)])
-        let taskPanel = scrollPanel(taskScroll)
-        emptyTasks = fleetEmptyState(symbol: "tray", text: localized("暂无任务记录"), overlaying: taskPanel)
-        return columns(left: taskPanel, right: taskResults, leftRatio: 0.56, spacing: 24)
-    }
-
     private func scrollPanel(_ scroll: NSScrollView) -> NSView {
         let panel = NSView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -360,25 +443,6 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
             scroll.bottomAnchor.constraint(equalTo: panel.bottomAnchor)
         ])
         return panel
-    }
-
-    private func columns(left: NSView, right: NSView, leftRatio: CGFloat, spacing: CGFloat) -> NSView {
-        let columnView = NSView()
-        for view in [left, right] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            columnView.addSubview(view)
-        }
-        NSLayoutConstraint.activate([
-            left.leadingAnchor.constraint(equalTo: columnView.leadingAnchor),
-            left.topAnchor.constraint(equalTo: columnView.topAnchor),
-            left.bottomAnchor.constraint(equalTo: columnView.bottomAnchor),
-            left.widthAnchor.constraint(equalTo: columnView.widthAnchor, multiplier: leftRatio),
-            right.leadingAnchor.constraint(equalTo: left.trailingAnchor, constant: spacing),
-            right.trailingAnchor.constraint(equalTo: columnView.trailingAnchor),
-            right.topAnchor.constraint(equalTo: columnView.topAnchor),
-            right.bottomAnchor.constraint(equalTo: columnView.bottomAnchor)
-        ])
-        return columnView
     }
 
     private var showing: [ManagedMac] {
@@ -428,34 +492,140 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         return "\(host):\(mac.vncPort)"
     }
 
+    private func latestResult(for action: AdminAction, mac: ManagedMac) -> TaskResult? {
+        data.jobs.reversed().lazy.filter { $0.plan.action == action }
+            .compactMap { $0.results.first { $0.deviceID == mac.id } }.first
+    }
+
     private func hardwareImage(_ mac: ManagedMac?) -> NSImage? {
-        let name = mac?.label.lowercased() ?? ""
+        var candidates = [mac?.label.lowercased() ?? ""]
+        if let mac, let output = latestResult(for: .inventory, mac: mac)?.output {
+            let model = TaskReport.rows(for: .inventory, output: output)
+                .filter { $0.title == localized("机型") || $0.title == localized("型号标识") }
+                .map { $0.value.lowercased() }
+            candidates.append(contentsOf: model)
+        }
+        let hint = candidates.joined(separator: " ")
         let symbol: String
-        if name.contains("mac mini") || name.contains("macmini") {
+        if hint.contains("mac mini") || hint.contains("macmini") {
             if let macMiniImage { return macMiniImage }
             symbol = "macmini.fill"
         }
-        else if name.contains("macbook") { symbol = "laptopcomputer" }
+        else if hint.contains("macbook") { symbol = "laptopcomputer" }
+        else if hint.contains("mac studio") || hint.contains("macstudio") { symbol = "macstudio.fill" }
         else { symbol = "desktopcomputer" }
         return NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             ?? NSImage(systemSymbolName: "desktopcomputer", accessibilityDescription: nil)
     }
 
+    private func deviceDiagnostics(_ mac: ManagedMac) -> (text: String, color: NSColor) {
+        let result = latestResult(for: .check, mac: mac)
+        let text = result.map { $0.succeeded ? localized("端口可达") : localized("连接失败") } ?? localized("未检查")
+        let color = result.map { $0.succeeded ? NSColor.systemGreen : NSColor.systemRed } ?? .tertiaryLabelColor
+        return (text, color)
+    }
+
+    private func deviceInfoEntries(for mac: ManagedMac) -> [(String, String)] {
+        var entries: [(String, String)] = [
+            (localized("分组"), mac.groups.isEmpty ? "—" : mac.groups),
+            (localized("SSH 账号"), mac.validSSH ? (mac.sshPort == 22 ? mac.sshUser : "\(mac.sshUser) · \(mac.sshPort)") : localized("未配置"))
+        ]
+        if let check = latestResult(for: .check, mac: mac) {
+            let ports = TaskReport.rows(for: .check, output: check.output).map { "\($0.title) \($0.value)" }
+            if !ports.isEmpty {
+                entries.append((localized("端口状态"), ports.joined(separator: localized(" · "))))
+            }
+        } else {
+            entries.append((localized("端口状态"), localized("未检查")))
+        }
+        if let inventory = latestResult(for: .inventory, mac: mac) {
+            let rows = TaskReport.rows(for: .inventory, output: inventory.output)
+            let lookup = Dictionary(rows.map { ($0.title, $0.value) }, uniquingKeysWith: { first, _ in first })
+            if let model = lookup[localized("机型")] {
+                let id = lookup[localized("型号标识")]
+                entries.append((localized("机型"), id.map { $0 != model ? "\(model) (\($0))" : model } ?? model))
+            }
+            if let chip = lookup[localized("芯片")] { entries.append((localized("芯片"), chip)) }
+            if let memory = lookup[localized("内存")] { entries.append((localized("内存"), memory)) }
+            if let os = lookup["macOS"] {
+                let build = lookup[localized("系统构建")]
+                entries.append((localized("系统"), build.map { "macOS \(os) (\($0))" } ?? "macOS \(os)"))
+            }
+            if let gpu = lookup[localized("图形处理器")], gpu != lookup[localized("芯片")] {
+                entries.append((localized("图形处理器"), gpu))
+            }
+        }
+        if let storage = latestResult(for: .storage, mac: mac),
+           let disk = TaskReport.rows(for: .storage, output: storage.output).first {
+            let text = disk.detail.map { "\(disk.title) · \($0)" } ?? "\(disk.title) · \(disk.value)"
+            entries.append((localized("存储"), text))
+        }
+        if let software = latestResult(for: .software, mac: mac) {
+            let apps = TaskReport.rows(for: .software, output: software.output)
+            if !apps.isEmpty {
+                entries.append((localized("已装应用"), localized("%1$@ 个应用", String(apps.count))))
+            }
+        }
+        if let wakeMAC = mac.wakeMAC, !wakeMAC.isEmpty {
+            entries.append((localized("网络唤醒"), wakeMAC))
+        }
+        if !mac.notes.isEmpty {
+            entries.append((localized("备注"), mac.notes))
+        }
+        return entries
+    }
+
+    private func populateDeviceInfo(_ mac: ManagedMac?) {
+        for view in deviceInfoStack.arrangedSubviews {
+            deviceInfoStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        guard let mac else { return }
+        for (title, value) in deviceInfoEntries(for: mac) {
+            let key = label(title, size: 12, color: .secondaryLabelColor)
+            key.widthAnchor.constraint(equalToConstant: 64).isActive = true
+            key.setContentHuggingPriority(.required, for: .horizontal)
+            let field = label(value, size: 12.5)
+            field.lineBreakMode = .byTruncatingTail
+            field.toolTip = value
+            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            let row = stack([key, field], spacing: 8)
+            row.alignment = .firstBaseline
+            deviceInfoStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: deviceInfoStack.widthAnchor).isActive = true
+        }
+        if latestResult(for: .inventory, mac: mac) == nil &&
+           latestResult(for: .storage, mac: mac) == nil &&
+           latestResult(for: .software, mac: mac) == nil {
+            let hint = label(localized("运行「连接诊断」或「硬件与系统」后将在此显示设备详情"),
+                             size: 11.5, color: .tertiaryLabelColor)
+            hint.lineBreakMode = .byWordWrapping
+            hint.maximumNumberOfLines = 2
+            deviceInfoStack.addArrangedSubview(hint)
+            hint.widthAnchor.constraint(lessThanOrEqualTo: deviceInfoStack.widthAnchor).isActive = true
+        }
+    }
+
     private func showDevice() {
         let selection = selectedDevices
         let mac = selection.count == 1 ? selection.first : nil
-        if let mac { deviceName.stringValue = mac.label }
-        else { deviceName.stringValue = selection.isEmpty ? localized("选择设备") : localized("已选 %1$@ 台设备", String(describing: selection.count)) }
+        let titleText = mac?.label ?? (selection.isEmpty ? localized("选择设备") : localized("已选 %1$@ 台设备", String(describing: selection.count)))
+        deviceName.stringValue = titleText
+        detailTitle.stringValue = titleText
         deviceAddress.stringValue = mac.map(endpointLabel) ?? ""
         deviceAddress.isHidden = mac == nil
-        deviceMetadata.isHidden = mac == nil
-        deviceGroup.stringValue = mac.flatMap { $0.groups.isEmpty ? nil : $0.groups } ?? "—"
-        deviceSSH.stringValue = mac.map { $0.validSSH ? $0.sshUser : localized("未配置") } ?? ""
-        deviceNotes.stringValue = mac?.notes ?? ""
-        deviceNotes.toolTip = mac?.notes
-        deviceNotes.isHidden = deviceNotes.stringValue.isEmpty
+        deviceInfoCard.isHidden = mac == nil
+        detailStatusDot.isHidden = mac == nil
+        detailStatusLabel.isHidden = mac == nil
+        if let mac {
+            let diagnostics = deviceDiagnostics(mac)
+            detailStatusDot.contentTintColor = diagnostics.color
+            detailStatusLabel.stringValue = diagnostics.text
+        }
+        populateDeviceInfo(mac)
         deviceImage.image = hardwareImage(mac)
         for control in deviceButtons { control.isEnabled = !selection.isEmpty }
+        deviceEditButton.isEnabled = selection.count == 1
         deviceMenuButton.isEnabled = !selection.isEmpty
         otherConnectionButton.isEnabled = selection.count == 1
         remoteWindowButton.isEnabled = selection.count == 1
@@ -496,29 +666,45 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
             let rows = showing
             guard rows.indices.contains(row) else { return nil }
             let mac = rows[row]
-            switch key {
-            case "设备":
-                let icon = NSImageView(image: hardwareImage(mac) ?? NSImage())
-                icon.symbolConfiguration = .init(pointSize: 24, weight: .regular, scale: .medium)
-                icon.contentTintColor = .secondaryLabelColor
-                icon.imageScaling = .scaleProportionallyDown
-                icon.widthAnchor.constraint(equalToConstant: 40).isActive = true
-                icon.heightAnchor.constraint(equalToConstant: 25).isActive = true
-                return cell([icon, label(mac.label, size: 14, weight: .medium)], trailingText: mac.label, inset: 15)
-            case "地址与端口":
-                let address = endpointLabel(mac)
-                let text = label(address, color: .secondaryLabelColor)
-                text.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-                return cell([text], trailingText: address)
-            default:
-                let result = data.jobs.reversed().lazy.filter({ $0.plan.action == .check })
-                    .compactMap { $0.results.first { $0.deviceID == mac.id } }.first
-                let text = result.map { $0.succeeded ? localized("端口可达") : localized("连接失败") } ?? localized("未检查")
-                let dot = NSImageView(image: NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil) ?? NSImage())
-                dot.symbolConfiguration = .init(pointSize: 7, weight: .regular)
-                dot.contentTintColor = result.map { $0.succeeded ? .systemGreen : .systemRed } ?? .tertiaryLabelColor
-                return cell([dot, label(text, size: 13, color: .secondaryLabelColor)], trailingText: text, inset: 1)
+            let icon = NSImageView(image: hardwareImage(mac) ?? NSImage())
+            icon.symbolConfiguration = .init(pointSize: 24, weight: .regular, scale: .medium)
+            icon.contentTintColor = .secondaryLabelColor
+            icon.imageScaling = .scaleProportionallyDown
+            icon.widthAnchor.constraint(equalToConstant: 36).isActive = true
+            icon.heightAnchor.constraint(equalToConstant: 28).isActive = true
+
+            let name = label(mac.label, size: 13.5, weight: .semibold)
+            let address = label(endpointLabel(mac), size: 12, color: .secondaryLabelColor)
+            address.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            for field in [name, address] {
+                field.lineBreakMode = .byTruncatingTail
+                field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             }
+            let identity = stack([name, address], vertical: true, spacing: 1)
+            identity.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+            let diagnostics = deviceDiagnostics(mac)
+            let dot = NSImageView(image: NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil) ?? NSImage())
+            dot.symbolConfiguration = .init(pointSize: 7, weight: .regular)
+            dot.contentTintColor = diagnostics.color
+            let statusLabel = label(diagnostics.text, size: 12, color: .secondaryLabelColor)
+            statusLabel.setContentHuggingPriority(.required, for: .horizontal)
+            statusLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let trailing = stack([dot, statusLabel], spacing: 5)
+            trailing.setContentHuggingPriority(.required, for: .horizontal)
+            trailing.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+            let container = NSView()
+            container.toolTip = "\(mac.label)\n\(endpointLabel(mac)) · \(diagnostics.text)"
+            let rowStack = stack([icon, identity, NSView(), trailing], spacing: 10)
+            rowStack.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(rowStack)
+            NSLayoutConstraint.activate([
+                rowStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
+                rowStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+                rowStack.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+            ])
+            return container
         }
         let rows = history
         guard rows.indices.contains(row) else { return nil }
@@ -527,14 +713,36 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         switch key {
         case "计划时间": text = job.scheduled.formatted(date: .abbreviated, time: .shortened)
         case "任务": text = job.plan.action.title
-        case "目标": text = String(job.devices.count)
+        case "目标":
+            text = job.devices.count == 1 ? job.devices[0].label : localized("%1$@ 台设备", String(describing: job.devices.count))
         default:
+            let symbolName: String
+            let tintColor: NSColor
             if job.finished != nil {
-                if job.started == nil { text = localized("已取消") }
-                else { text = job.results.allSatisfy(\.succeeded) ? localized("成功") : localized("有失败") }
-            } else { text = job.started == nil ? localized("等待") : localized("运行中") }
+                if job.started == nil {
+                    text = localized("已取消")
+                    symbolName = "circle.fill"
+                    tintColor = .tertiaryLabelColor
+                } else if job.results.allSatisfy(\.succeeded) {
+                    text = localized("成功")
+                    symbolName = "circle.fill"
+                    tintColor = .systemGreen
+                } else {
+                    text = localized("有失败")
+                    symbolName = "exclamationmark.circle"
+                    tintColor = .secondaryLabelColor
+                }
+            } else {
+                text = job.started == nil ? localized("等待") : localized("运行中")
+                symbolName = "clock"
+                tintColor = .secondaryLabelColor
+            }
+            let icon = NSImageView(image: NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) ?? NSImage())
+            icon.symbolConfiguration = .init(pointSize: symbolName == "circle.fill" ? 7 : 12, weight: .regular)
+            icon.contentTintColor = tintColor
+            return cell([icon, label(text, size: 13)], trailingText: text, inset: 2)
         }
-        return cell([label(text, size: 13)], trailingText: text, inset: key == "计划时间" ? 15 : 2)
+        return cell([label(text, size: 13)], trailingText: text, inset: key == "计划时间" ? 14 : 2)
     }
 
     private func cell(_ views: [NSView], trailingText: String, inset: CGFloat = 2) -> NSView {
@@ -903,8 +1111,13 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
             let panel = NSOpenPanel()
             panel.canChooseDirectories = action != .install
             panel.canChooseFiles = action != .download
-            panel.message = action == .download ? localized("选择下载保存目录") : localized("选择要发送的本地文件")
-            if action == .install { panel.allowedContentTypes = [UTType(filenameExtension: "pkg") ?? .package] }
+            panel.treatsFilePackagesAsDirectories = false
+            panel.message = action == .download ? localized("选择下载保存目录") :
+                action == .install ? localized("选择要安装的 .app 应用、.zip 或 .pkg 文件") :
+                localized("选择要发送的本地文件")
+            if action == .install {
+                panel.allowedContentTypes = [.applicationBundle, .zip, UTType(filenameExtension: "pkg") ?? .package]
+            }
             guard panel.runModal() == .OK else { return }
             plan.localPath = panel.url?.path
         }
@@ -996,9 +1209,10 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
                         data.jobs[i].results.append(result)
                         _ = save()
                         refreshTasks()
-                        if job.plan.action == .check {
+                        if [.check, .inventory, .storage, .software].contains(job.plan.action) {
                             devices.reloadData(forRowIndexes: IndexSet(integersIn: 0..<devices.numberOfRows),
-                                               columnIndexes: IndexSet(integer: 2))
+                                               columnIndexes: IndexSet(integer: 0))
+                            showDevice()
                         }
                     }
                     if let mac = targets.next() { group.addTask { await self.run(job.plan, on: mac) } }
@@ -1057,4 +1271,8 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         box.addButton(withTitle: localized("好"))
         box.runModal()
     }
+}
+
+private final class FlippedContentView: NSView {
+    override var isFlipped: Bool { true }
 }

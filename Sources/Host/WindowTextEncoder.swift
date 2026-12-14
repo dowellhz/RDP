@@ -194,10 +194,11 @@ actor WindowTextEncoder {
         }
         var compressedSize = compressBound(UInt(size))
         var compressed = Data(count: Int(compressedSize))
+        let level = size >= 65_536 ? Z_DEFAULT_COMPRESSION : Z_BEST_SPEED
         let status = compressed.withUnsafeMutableBytes { (output: UnsafeMutableRawBufferPointer) in
             raw.withUnsafeBytes { (input: UnsafeRawBufferPointer) in
                 compress2(output.baseAddress!.assumingMemoryBound(to: UInt8.self), &compressedSize,
-                          input.baseAddress!.assumingMemoryBound(to: UInt8.self), UInt(size), Z_BEST_SPEED)
+                          input.baseAddress!.assumingMemoryBound(to: UInt8.self), UInt(size), level)
             }
         }
         guard status == Z_OK else { throw RemoteError(localized("无法压缩窗口文本画面。")) }

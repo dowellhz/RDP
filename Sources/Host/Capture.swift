@@ -60,6 +60,26 @@ struct CapturedWindow: Sendable {
         }
         throw RemoteError(localized("窗口画面超出 VNC 编码大小。"))
     }
+
+    /// Converts the captured image into 32-bit BGRA pixels matching `WindowTextEncoder` and RFB.
+    func bgraPixels() throws -> Data {
+        let bytesPerRow = width * 4
+        var data = Data(count: bytesPerRow * height)
+        let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+        let drew = data.withUnsafeMutableBytes { buffer in
+            guard let base = buffer.baseAddress,
+                  let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(data: base, width: width, height: height,
+                                          bitsPerComponent: 8, bytesPerRow: bytesPerRow,
+                                          space: space, bitmapInfo: info) else {
+                return false
+            }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drew else { throw RemoteError(localized("无法编码窗口画面。")) }
+        return data
+    }
 }
 
 @MainActor

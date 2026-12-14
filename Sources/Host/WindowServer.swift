@@ -151,6 +151,7 @@ final class WindowServer {
         var triedVideo = false
         var videoTask: Task<Void, Never>?
         var jpegTask: Task<Void, Never>?
+        var textFallbackEncoder: WindowTextEncoder?
         var jpegRequested: Bool?
         let videoLog = Logger(subsystem: "local.remotewindow.host", category: "WindowVideo")
         var chat: SessionChat?
@@ -226,7 +227,7 @@ final class WindowServer {
                     }
                     continue
                 }
-                guard canJPEG else { throw RemoteError(localized("需要支持 Tight JPEG 的 VNC 客户端。")) }
+                guard canJPEG || canText else { throw RemoteError(localized("需要支持 Tight JPEG 的 VNC 客户端。")) }
                 jpegRequested = canResize
                 guard jpegTask == nil else { continue }
                 jpegTask = Task {
@@ -249,15 +250,28 @@ final class WindowServer {
                                 width = capture.width
                                 height = capture.height
                                 frame = capture
+                                textFallbackEncoder = nil
                                 try await wire.send(updateHeader(width: width, height: height, encoding: -223))
                                 continue
                             }
-                            let jpeg = try await Task.detached(priority: .userInitiated) { try capture.jpeg() }.value
+                            let update: Data
+                            if canText {
+                                // Keep text sessions lossless even when SCStream falls back to screenshots.
+                                let encoder = textFallbackEncoder ?? WindowTextEncoder(width: width, height: height)
+                                textFallbackEncoder = encoder
+                                let pixels = try await Task.detached(priority: .userInitiated) { try capture.bgraPixels() }.value
+                                try Task.checkCancellation()
+                                update = try await encoder.update(pixels) ?? Data([0, 0, 0, 0])
+                            } else {
+                                let jpeg = try await Task.detached(priority: .userInitiated) { try capture.jpeg() }.value
+                                try Task.checkCancellation()
+                                var packet = updateHeader(width: width, height: height, encoding: 7)
+                                packet.append(0x90)
+                                appendCompactLength(jpeg.count, to: &packet)
+                                packet.append(jpeg)
+                                update = packet
+                            }
                             try Task.checkCancellation()
-                            var update = updateHeader(width: width, height: height, encoding: 7)
-                            update.append(0x90)
-                            appendCompactLength(jpeg.count, to: &update)
-                            update.append(jpeg)
                             target.input.setFrame(capture.frame, width: width, height: height)
                             try await wire.send(update)
                             frame = nil

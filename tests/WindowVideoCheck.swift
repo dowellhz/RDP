@@ -416,6 +416,25 @@ struct WindowVideoCheck {
         transcript.append(WindowTextEncoder.startMessage(width: 32, height: 32))
         transcript.append(resizedUpdate)
 
+        // Verify >= 64 KiB frame compression and lossless pull fallback after stream stop.
+        let largeWidth = 256
+        let largeHeight = 128
+        let large = Data((0..<largeHeight).flatMap { y in
+            (0..<largeWidth).flatMap { x in [UInt8(y & 0xff), UInt8(x & 0x1f), 90, 255] }
+        })
+        let largeEncoder = WindowTextEncoder(width: largeWidth, height: largeHeight)
+        guard let largeUpdate = try await largeEncoder.update(large),
+              largeUpdate.number(12, as: Int32.self) == 6 else {
+            throw RemoteError("Large text frame did not encode with Zlib.")
+        }
+        transcript.append(contentsOf: [windowVideoMessage, 0])
+        transcript.append(contentsOf: [0, 0, 0, 1, 0, 0, 0, 0])
+        transcript.put(UInt16(largeWidth))
+        transcript.put(UInt16(largeHeight))
+        transcript.put(Int32(-223))
+        transcript.append(largeUpdate)
+        transcript.append(contentsOf: [0, 0, 0, 0])
+
         var frames: [DesktopFrame] = []
         var codecs: [String] = []
         let wire = VideoFixture(transcript)
@@ -424,10 +443,10 @@ struct WindowVideoCheck {
                 windowCodec: { codecs.append($0) }, connected: { _ in }, frame: { frames.append($0) })
         } catch is EndOfVideoFixture {}
         guard codecs == [localized("文本 · 无损")],
-              wire.sent.filter({ $0.count == 10 && $0.first == 3 }).count == 1,
-              frames.map(\.width) == [width, width, width, width, 32],
-              frames.compactMap({ $0.image.dataProvider?.data.map { $0 as Data } }) == [first, scrolled, edited, noisy, resized] else {
-            throw RemoteError("The push stream changed pixels or sent extra requests across a resize.")
+              wire.sent.filter({ $0.count == 10 && $0.first == 3 }).count == 5,
+              frames.map(\.width) == [width, width, width, width, 32, largeWidth],
+              frames.compactMap({ $0.image.dataProvider?.data.map { $0 as Data } }) == [first, scrolled, edited, noisy, resized, large] else {
+            throw RemoteError("The push stream changed pixels or downgraded codecs across fallback.")
         }
         print("Text stream: \(initialUpdate.count) bytes full, \(scrollUpdate.count) scrolling, \(editUpdate.count) small edit. All pixels matched.")
     }

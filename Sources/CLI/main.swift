@@ -7,7 +7,7 @@ Usage:
   rdp sessions
   rdp windows DEVICE
   rdp desktop DEVICE [--observe] [--replace]
-  rdp window DEVICE WINDOW_ID [--high] [--observe] [--replace]
+  rdp window DEVICE WINDOW_ID [--text] [--high] [--observe] [--replace]
   rdp status DEVICE
   rdp wait DEVICE [SECONDS]
   rdp screenshot DEVICE FILE.png [--session ID]
@@ -22,6 +22,8 @@ Usage:
   rdp report DEVICE check|inventory|software|usage|storage|network
   rdp upload DEVICE LOCAL_FILE REMOTE_DIR
   rdp download DEVICE REMOTE_FILE LOCAL_FILE
+  rdp install DEVICE LOCAL_APP_OR_PKG
+  rdp launch DEVICE APP_NAME_OR_PATH
   rdp close DEVICE
 
 DEVICE is a saved device ID, exact hostname, or exact device name.
@@ -70,6 +72,14 @@ private func parse(_ arguments: [String]) throws -> CLIRequest {
         guard args.count == 3, !args[2].isEmpty else { throw invalid }
         request.value = args[2]
         return request
+    case .launch:
+        guard args.count == 3, !args[2].isEmpty, !args[2].hasPrefix("-") else { throw invalid }
+        request.value = args[2]
+        return request
+    case .install:
+        guard args.count == 3, !args[2].isEmpty else { throw invalid }
+        request.fileName = args[2]
+        return request
     case .upload, .download:
         guard args.count == 4, !args[2].isEmpty, !args[3].isEmpty else { throw invalid }
         request.value = command == .upload ? args[3] : args[2]
@@ -109,10 +119,11 @@ private func parse(_ arguments: [String]) throws -> CLIRequest {
         flagIndex = 3
     }
     let flags = Set(args.dropFirst(flagIndex))
-    let allowed: Set<String> = command == .window ? ["--observe", "--replace", "--high"] : ["--observe", "--replace"]
+    let allowed: Set<String> = command == .window ? ["--observe", "--replace", "--high", "--text"] : ["--observe", "--replace"]
     guard flags.count == args.count - flagIndex, flags.isSubset(of: allowed) else { throw invalid }
     request.observe = flags.contains("--observe")
     request.high = flags.contains("--high")
+    request.text = flags.contains("--text")
     request.replace = flags.contains("--replace")
     return request
 }
@@ -172,7 +183,7 @@ private func callViewer(_ pending: CLIRequest) async throws -> CLIReply {
 @MainActor
 private func execute(_ command: CLIRequest) async throws -> CLIReply {
     switch command.command {
-    case .upload, .download:
+    case .upload, .download, .install:
         return try await transferFile(command)
     case .wait:
         var request = CLIRequest(command: .status, device: command.device)
@@ -222,6 +233,37 @@ private func transferFile(_ command: CLIRequest) async throws -> CLIReply {
         let name = file.lastPathComponent
         try FileManager.default.copyItem(at: source, to: directory.appendingPathComponent(name))
         request.fileName = name
+        return try await callViewer(request)
+    }
+    if command.command == .install {
+        let source = file.resolvingSymlinksInPath()
+        let ext = source.pathExtension.lowercased()
+        if ext == "app" {
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: source.path, isDirectory: &isDirectory), isDirectory.boolValue,
+                  FileManager.default.fileExists(atPath: source.appendingPathComponent("Contents/Info.plist").path) else {
+                return .failure("invalid_transfer", "Choose a valid .app bundle.")
+            }
+            let archive = directory.appendingPathComponent("payload.zip")
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            process.arguments = ["-c", "-k", "--sequesterRsrc", "--keepParent", source.path, archive.path]
+            try process.run()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else {
+                return .failure("invalid_transfer", "Could not package the application bundle.")
+            }
+            request.fileName = "payload.zip"
+        } else if ext == "zip" || ext == "pkg" {
+            guard CLIInbox.regularFile(source) else {
+                return .failure("invalid_transfer", "Choose a regular .zip or .pkg file to install.")
+            }
+            let stagedName = "payload." + ext
+            try FileManager.default.copyItem(at: source, to: directory.appendingPathComponent(stagedName))
+            request.fileName = stagedName
+        } else {
+            return .failure("invalid_transfer", "Choose a .app bundle, .zip archive, or .pkg installer.")
+        }
         return try await callViewer(request)
     }
     if FileManager.default.fileExists(atPath: file.path) {

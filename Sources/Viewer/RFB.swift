@@ -293,7 +293,8 @@ final class RFBClient {
                 }
                 if !change.changedPixels.isNull {
                     let imageStarted = decodedAt.map { _ in DispatchTime.now().uptimeNanoseconds }
-                    let trackDamage = !windowHost || textStreaming
+                    let losslessWindow = textStreaming || change.lossless
+                    let trackDamage = !windowHost || losslessWindow
                     let image = try buffer.frame(changedPixels: needsFullDraw || !trackDamage ? nil : change.changedPixels,
                                                  desktopDamage: trackDamage ? change.changedPixels : nil)
                     needsFullDraw = false
@@ -303,7 +304,7 @@ final class RFBClient {
                         statistics?.recordFrame(processingNanoseconds: decoding - min(decoding, readTime) + snapshot)
                     }
                     if windowHost {
-                        let codec = textStreaming ? localized("文本 · 无损") : "Tight JPEG"
+                        let codec = losslessWindow ? localized("文本 · 无损") : "Tight JPEG"
                         if displayedCodec != codec {
                             displayedCodec = codec
                             await windowCodec?(displayedCodec)
@@ -486,10 +487,11 @@ final class RFBClient {
     }
 
     private func update(desktopLayout: (@MainActor (RFBDesktopLayout) -> Void)?,
-                        pointerShape: (@MainActor (RFBPointerShape) -> Void)?) async throws -> (changedPixels: CGRect, resized: Bool) {
+                        pointerShape: (@MainActor (RFBPointerShape) -> Void)?) async throws -> (changedPixels: CGRect, resized: Bool, lossless: Bool) {
         let count = Int(try await wire.read(3).number(1, as: UInt16.self))
         var changedPixels = CGRect.null
         var resized = false
+        var lossless = false
         for _ in 0..<count {
             let header = try await wire.read(12)
             let tile = Tile(x: Int(header.number(0, as: UInt16.self)), y: Int(header.number(2, as: UInt16.self)),
@@ -531,27 +533,32 @@ final class RFBClient {
             case 0:
                 let data = try await wire.read(tile.width * tile.height * 4)
                 buffer.write(data, at: tile)
+                lossless = true
             case 1:
                 let source = try await wire.read(4)
                 try buffer.copy(x: Int(source.number(0, as: UInt16.self)),
                                 y: Int(source.number(2, as: UInt16.self)), to: tile)
+                lossless = true
             case 5:
                 try await hextile(tile)
+                lossless = true
             case 6:
                 let compressed = try await wire.readMessage(limit: 100 * 1024 * 1024)
                 let expected = tile.width * tile.height * 4
                 let data = try zlib.decompress(compressed, exactSize: expected)
                 buffer.write(data, at: tile)
+                lossless = true
             case 7:
                 try await jpeg(tile)
             case 16:
                 try await readZRLE(tile)
+                lossless = true
             default:
                 throw RemoteError(localized("远端使用了不支持的 VNC 编码 (%1$@)。", String(describing: encoding)))
             }
             changedPixels = changedPixels.union(tile.rect)
         }
-        return (changedPixels, resized)
+        return (changedPixels, resized, lossless)
     }
 
     private func readPointerShape(_ tile: Tile) async throws -> RFBPointerShape {

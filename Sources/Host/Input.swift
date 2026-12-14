@@ -79,14 +79,9 @@ final class WindowInput {
             return true
         }
         if matches.count > 1, let title = current[kCGWindowName as String] as? String, !title.isEmpty {
-            let titled = matches.filter { (attribute($0, kAXTitleAttribute) as? String) == title }
-            if !titled.isEmpty { matches = titled }
+            matches = matches.filter { (attribute($0, kAXTitleAttribute) as? String) == title }
         }
-        if matches.count > 1, let focused = attribute(app, kAXFocusedWindowAttribute),
-           let currentFocused = matches.first(where: { CFEqual($0, focused) }) {
-            return currentFocused
-        }
-        return matches.first
+        return matches.count == 1 ? matches.first : nil
     }
 
     private func pointerHitsTarget(_ point: CGPoint) -> Bool {

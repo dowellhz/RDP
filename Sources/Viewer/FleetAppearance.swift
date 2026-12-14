@@ -20,6 +20,16 @@ extension NSColor {
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             ? NSColor(white: 0.10, alpha: 1) : .white
     }
+
+    static let fleetSurface = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(white: 0.14, alpha: 1) : NSColor(white: 0.97, alpha: 1)
+    }
+
+    static let fleetBorder = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(white: 0.24, alpha: 1) : NSColor(white: 0.89, alpha: 1)
+    }
 }
 
 @MainActor
@@ -44,18 +54,22 @@ final class FleetButton: NSButton {
     enum Kind { case primary, secondary, plain }
 
     private let kind: Kind
+    private let compact: Bool
 
-    init(_ title: String, kind: Kind, symbol: String?, target: AnyObject?, action: Selector) {
+    init(_ title: String, kind: Kind, symbol: String?, compact: Bool = false, target: AnyObject?, action: Selector) {
         self.kind = kind
+        self.compact = compact
         super.init(frame: .zero)
         self.title = title
         self.target = target
         self.action = action
         isBordered = false
         setButtonType(.momentaryChange)
-        font = .systemFont(ofSize: 14, weight: kind == .primary ? .semibold : .medium)
+        let fontSize: CGFloat = compact ? 13 : 14
+        font = .systemFont(ofSize: fontSize, weight: kind == .primary ? .semibold : .medium)
         if let symbol {
             image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            if compact { image?.isTemplate = true }
             imagePosition = title.isEmpty ? .imageOnly : .imageLeading
         }
         let tint: NSColor = kind == .primary ? .fleetPrimaryInk : .labelColor
@@ -69,16 +83,17 @@ final class FleetButton: NSButton {
 
     func setFleetTitle(_ title: String) {
         self.title = title
+        let fontSize: CGFloat = compact ? 13 : 14
         attributedTitle = NSAttributedString(string: title, attributes: [
-            .font: font ?? NSFont.systemFont(ofSize: 14),
+            .font: font ?? NSFont.systemFont(ofSize: fontSize),
             .foregroundColor: kind == .primary ? NSColor.fleetPrimaryInk : NSColor.labelColor
         ])
     }
 
     override var intrinsicContentSize: NSSize {
         let original = super.intrinsicContentSize
-        let additionalWidth: CGFloat = kind == .plain ? 14 : 22
-        return NSSize(width: max(33, original.width + additionalWidth), height: 32)
+        let additionalWidth: CGFloat = kind == .plain ? (compact ? 10 : 14) : (compact ? 18 : 22)
+        return NSSize(width: max(compact ? 30 : 33, original.width + additionalWidth), height: compact ? 29 : 32)
     }
 
     override func draw(_ dirtyRect: NSRect) {

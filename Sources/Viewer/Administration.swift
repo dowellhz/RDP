@@ -32,7 +32,7 @@ struct ManagedMac: Identifiable, Codable {
 
 enum AdminAction: String, Codable, CaseIterable {
     case check, inventory, software, usage, storage, network, find, upload, download, install
-    case open, quit, createFolder, trash, message, lock, sleep, wake, restart, shutdown, logout
+    case open, launch, quit, createFolder, trash, message, lock, sleep, wake, restart, shutdown, logout
 
     enum Category: CaseIterable {
         case diagnostics, files, system
@@ -49,7 +49,7 @@ enum AdminAction: String, Codable, CaseIterable {
     var category: Category {
         switch self {
         case .check, .inventory, .software, .usage, .storage, .network: return .diagnostics
-        case .find, .upload, .download, .install, .open, .quit, .createFolder, .trash: return .files
+        case .find, .upload, .download, .install, .open, .launch, .quit, .createFolder, .trash: return .files
         case .message, .lock, .sleep, .wake, .restart, .shutdown, .logout: return .system
         }
     }
@@ -65,8 +65,9 @@ enum AdminAction: String, Codable, CaseIterable {
         case .find: return localized("Spotlight 文件搜索")
         case .upload: return localized("上传文件或文件夹")
         case .download: return localized("下载文件或文件夹")
-        case .install: return localized("安装 PKG")
+        case .install: return localized("安装软件")
         case .open: return localized("打开应用或文件")
+        case .launch: return localized("启动应用")
         case .quit: return localized("退出应用")
         case .createFolder: return localized("创建文件夹")
         case .trash: return localized("移到远端废纸篓")
@@ -85,6 +86,7 @@ enum AdminAction: String, Codable, CaseIterable {
         case .find: return localized("文件名包含")
         case .upload: return localized("远端目标目录的绝对路径")
         case .download, .createFolder, .open, .trash: return localized("远端绝对路径")
+        case .launch: return localized("应用名称、Bundle ID 或绝对路径，例如 Safari")
         case .quit: return localized("应用的 Bundle ID，例如 com.apple.TextEdit")
         case .message: return localized("消息正文")
         default: return nil
@@ -109,14 +111,23 @@ struct AdminPlan: Codable {
         if argument.utf8.count > 4096 || argument.contains(where: { $0.isNewline || $0 == "\0" }) {
             throw RemoteError(localized("参数过长或含换行。"))
         }
+        if action == .launch, argument.hasPrefix("-") {
+            throw RemoteError(localized("应用名称或路径不能以 - 开头。"))
+        }
         if action.requiresLocalItem {
             var isDirectory: ObjCBool = false
             guard let localPath, FileManager.default.fileExists(atPath: localPath, isDirectory: &isDirectory) else {
                 throw RemoteError(localized("请选择可访问的本地文件或文件夹。"))
             }
             if action == .download && !isDirectory.boolValue { throw RemoteError(localized("请选择本地下载目录。")) }
-            if action == .install && (isDirectory.boolValue || URL(fileURLWithPath: localPath).pathExtension.lowercased() != "pkg") {
-                throw RemoteError(localized("请选择 .pkg 安装包。"))
+            if action == .install {
+                let ext = URL(fileURLWithPath: localPath).pathExtension.lowercased()
+                let validApp = ext == "app" && isDirectory.boolValue &&
+                    FileManager.default.fileExists(atPath: URL(fileURLWithPath: localPath).appendingPathComponent("Contents/Info.plist").path)
+                let validArchiveOrPkg = (ext == "zip" || ext == "pkg") && !isDirectory.boolValue
+                guard validApp || validArchiveOrPkg else {
+                    throw RemoteError(localized("请选择 .app 应用、.zip 压缩包或 .pkg 安装包。"))
+                }
             }
         }
     }
@@ -371,6 +382,118 @@ enum RemoteAdmin {
         }
     }
 
+    /// Installs a staged `.app` zip or `.pkg` file uploaded via the local CLI.
+    static func installCLIFile(_ request: CLIRequest, mac: ManagedMac, login: SSHLogin) async throws -> String {
+        guard let id = request.transfer, let name = request.fileName,
+              !name.isEmpty, name != ".", name != "..", !name.contains("/") else {
+            throw CLIError(code: "invalid_transfer", message: "A staged installer file is required.")
+        }
+        let source = try CLIInbox.transferDirectory(id).appendingPathComponent(name)
+        guard CLIInbox.regularFile(source) else {
+            throw CLIError(code: "invalid_transfer", message: "The staged installer file is unavailable.")
+        }
+        let result = try await install(localFile: source, mac: mac, login: login)
+        guard result.code == 0 else { throw CLIError(code: "install_failed", message: result.output) }
+        return result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func install(localFile: URL, mac: ManagedMac, login: SSHLogin) async throws -> CommandResult {
+        let host = mac.host.contains(":") ? "[\(mac.host)]" : mac.host
+        let remote = "\(mac.sshUser)@\(host):"
+        let base = login.options + ["-P", String(mac.sshPort), "-r", "--"]
+        let ext = localFile.pathExtension.lowercased()
+        var tempZip: URL?
+        defer { if let tempZip { try? FileManager.default.removeItem(at: tempZip) } }
+
+        let payloadURL: URL
+        let remoteName: String
+        if ext == "app" {
+            let zipURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("remote-window-\(UUID().uuidString).zip")
+            let archive = try await process("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", localFile.path, zipURL.path],
+                                            timeout: 120)
+            guard archive.code == 0 else { return archive }
+            tempZip = zipURL
+            payloadURL = zipURL
+            remoteName = "payload.zip"
+        } else {
+            payloadURL = localFile
+            remoteName = ext == "zip" ? "payload.zip" : "payload.pkg"
+        }
+
+        let staging = try await ssh(mac, login: login, command: "/usr/bin/mktemp -d /private/tmp/remote-window.XXXXXXXXXX")
+        guard staging.code == 0 else { return staging }
+        let directory = staging.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let suffix = directory.dropFirst("/private/tmp/remote-window.".count)
+        guard directory.hasPrefix("/private/tmp/remote-window."), suffix.count == 10,
+              suffix.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
+            throw RemoteError(localized("远端未返回有效的安装暂存目录。"))
+        }
+        let payload = directory + "/" + remoteName
+        let clean = "/bin/rm -rf \(shellQuoted(directory))"
+        do {
+            let copy = try await process("/usr/bin/scp", base + [payloadURL.path, remote + payload])
+            if copy.code != 0 {
+                _ = try? await ssh(mac, login: login, command: clean)
+                return copy
+            }
+            if remoteName == "payload.pkg" {
+                return try await ssh(mac, login: login, command: "trap \(shellQuoted(clean)) EXIT; /usr/bin/sudo -n /usr/sbin/installer -pkg \(shellQuoted(payload)) -target /")
+            }
+            let command = """
+            set -e
+            trap \(shellQuoted(clean)) EXIT
+            extract=\(shellQuoted(directory + "/extract"))
+            /bin/mkdir -p "$extract"
+            /usr/bin/ditto -x -k --sequesterRsrc \(shellQuoted(payload)) "$extract"
+            app=$(/usr/bin/find "$extract" -maxdepth 2 -type d -name '*.app' -print | /usr/bin/head -n 1)
+            [ -n "$app" ] || { echo "No .app bundle found in archive." >&2; exit 1; }
+            name=$(/usr/bin/basename "$app")
+            [ -n "$name" ] && [ "$name" != "." ] && [ "$name" != ".." ]
+            if [ -d "$HOME/Applications/$name" ]; then
+                dest_dir="$HOME/Applications"
+            elif [ -d "/Applications/$name" ] && [ -w "/Applications" ] && [ -w "/Applications/$name" ]; then
+                dest_dir="/Applications"
+            elif [ -d "/Applications/$name" ] && [ ! -w "/Applications/$name" ]; then
+                dest_dir="$HOME/Applications"
+            elif [ -w "/Applications" ]; then
+                dest_dir="/Applications"
+            else
+                dest_dir="$HOME/Applications"
+            fi
+            /bin/mkdir -p "$dest_dir"
+            dest="$dest_dir/$name"
+            bundle_id=$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null || true)
+            if [ -n "$bundle_id" ]; then
+                /usr/bin/osascript -e 'on run argv' -e 'tell application id (item 1 of argv) to quit' -e 'end run' "$bundle_id" >/dev/null 2>&1 || true
+                for _ in 1 2 3 4 5; do
+                    /usr/bin/pgrep -f "$dest/Contents/MacOS/" >/dev/null 2>&1 || break
+                    /bin/sleep 0.3
+                done
+                if /usr/bin/pgrep -f "$dest/Contents/MacOS/" >/dev/null 2>&1; then
+                    /usr/bin/pkill -f "$dest/Contents/MacOS/" >/dev/null 2>&1 || true
+                    /bin/sleep 0.2
+                fi
+            fi
+            if [ -e "$dest" ]; then
+                backup=\(shellQuoted(directory + "/previous"))
+                /bin/mv "$dest" "$backup"
+                if ! /bin/mv "$app" "$dest"; then
+                    /bin/mv "$backup" "$dest" >/dev/null 2>&1 || true
+                    exit 1
+                fi
+            else
+                /bin/mv "$app" "$dest"
+            fi
+            printf '%s\\n' "$dest"
+            """
+            return try await ssh(mac, login: login, command: command)
+        } catch {
+            _ = try? await ssh(mac, login: login, command: clean)
+            throw error
+        }
+    }
+
     private static func transfer(_ plan: AdminPlan, mac: ManagedMac, login: SSHLogin) async throws -> CommandResult {
         guard let local = plan.localPath else { throw RemoteError(localized("缺少本地路径。")) }
         let host = mac.host.contains(":") ? "[\(mac.host)]" : mac.host
@@ -392,27 +515,7 @@ enum RemoteAdmin {
             let result = try await process("/usr/bin/scp", base + [remote + literal, deviceFolder.path])
             return CommandResult(code: result.code, output: result.output + localized("\n本地目录：%1$@", String(describing: deviceFolder.path)))
         default:
-            let staging = try await ssh(mac, login: login, command: "/usr/bin/mktemp -d /private/tmp/remote-window.XXXXXXXXXX")
-            guard staging.code == 0 else { return staging }
-            let directory = staging.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            let suffix = directory.dropFirst("/private/tmp/remote-window.".count)
-            guard directory.hasPrefix("/private/tmp/remote-window."), suffix.count == 10,
-                  suffix.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
-                throw RemoteError(localized("远端未返回有效的安装暂存目录。"))
-            }
-            let package = directory + "/payload.pkg"
-            let clean = "/bin/rm -f \(shellQuoted(package)); /bin/rmdir \(shellQuoted(directory))"
-            do {
-                let copy = try await process("/usr/bin/scp", base + [local, remote + package])
-                if copy.code != 0 {
-                    _ = try? await ssh(mac, login: login, command: clean)
-                    return copy
-                }
-                return try await ssh(mac, login: login, command: "trap \(shellQuoted(clean)) EXIT; /usr/bin/sudo -n /usr/sbin/installer -pkg \(shellQuoted(package)) -target /")
-            } catch {
-                _ = try? await ssh(mac, login: login, command: clean)
-                throw error
-            }
+            return try await install(localFile: URL(fileURLWithPath: local), mac: mac, login: login)
         }
     }
 
@@ -438,6 +541,14 @@ enum RemoteAdmin {
         case .network: return "/usr/sbin/networksetup -listallhardwareports; /sbin/ifconfig"
         case .find: return "/usr/bin/mdfind -name \(value)"
         case .open: return "/usr/bin/open \(value)"
+        case .launch:
+            if plan.argument.hasPrefix("/") {
+                return "/usr/bin/open \(value)"
+            }
+            let looksLikeBundleID = plan.argument.contains(".") &&
+                !plan.argument.lowercased().hasSuffix(".app") &&
+                !plan.argument.contains(where: { $0.isWhitespace })
+            return looksLikeBundleID ? "/usr/bin/open -b \(value) || /usr/bin/open -a \(value)" : "/usr/bin/open -a \(value)"
         case .createFolder: return "/bin/mkdir -p \(value)"
         case .quit:
             return appleScript("on run argv\n tell application id (item 1 of argv) to quit\nend run", argument: value)

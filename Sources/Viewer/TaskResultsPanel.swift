@@ -15,30 +15,38 @@ final class TaskResultsPanel: NSStackView, NSTableViewDataSource, NSTableViewDel
     private let overview = NSScrollView()
     private let raw = NSScrollView()
     private let details = NSTextView()
+    private var bar: NSStackView!
+    private var barDivider: NSBox!
     private var emptyState: NSView!
     private var job: AdminJob?
     private var entries: [Entry] = []
     private var rows: [TaskReportRow] = []
 
-    init() {
+    init(trailingAction: NSView? = nil) {
         super.init(frame: .zero)
         orientation = .vertical
         alignment = .leading
-        spacing = 9
+        spacing = 10
 
-        let heading = label(localized("任务结果"), size: 14, weight: .semibold)
+        let heading = label(localized("任务结果"), size: 17, weight: .semibold)
         modes.selectedSegment = 0
         modes.target = self
         modes.action = #selector(changeView)
-        let header = NSStackView(views: [heading, NSView(), modes])
+        var headerViews: [NSView] = [heading, NSView(), modes]
+        if let trailingAction {
+            let divider = NSBox()
+            divider.boxType = .separator
+            divider.widthAnchor.constraint(equalToConstant: 1).isActive = true
+            divider.heightAnchor.constraint(equalToConstant: 16).isActive = true
+            headerViews.append(divider)
+            headerViews.append(trailingAction)
+        }
+        let header = NSStackView(views: headerViews)
         header.alignment = .centerY
+        header.spacing = 10
         addArrangedSubview(header)
 
-        let separator = NSBox()
-        separator.boxType = .separator
-        addArrangedSubview(separator)
-
-        headline.font = .systemFont(ofSize: 14, weight: .semibold)
+        headline.font = .systemFont(ofSize: 13, weight: .semibold)
         headline.lineBreakMode = .byTruncatingTail
         status.font = .systemFont(ofSize: 12)
         status.textColor = .secondaryLabelColor
@@ -46,15 +54,17 @@ final class TaskResultsPanel: NSStackView, NSTableViewDataSource, NSTableViewDel
         let summary = NSStackView(views: [headline, status])
         summary.orientation = .vertical
         summary.alignment = .leading
-        summary.spacing = 3
+        summary.spacing = 2
         targets.target = self
         targets.action = #selector(changeView)
         targets.setAccessibilityLabel(localized("查看设备"))
-        targets.widthAnchor.constraint(lessThanOrEqualToConstant: 118).isActive = true
+        targets.widthAnchor.constraint(lessThanOrEqualToConstant: 132).isActive = true
         summary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let bar = NSStackView(views: [summary, NSView(), targets])
+        bar = NSStackView(views: [summary, NSView(), targets])
         bar.alignment = .centerY
-        addArrangedSubview(bar)
+
+        barDivider = NSBox()
+        barDivider.boxType = .separator
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("result"))
         column.resizingMask = .autoresizingMask
@@ -75,14 +85,41 @@ final class TaskResultsPanel: NSStackView, NSTableViewDataSource, NSTableViewDel
         details.isVerticallyResizable = true
         details.autoresizingMask = [.width]
         details.textContainer?.widthTracksTextView = true
-        details.textContainerInset = NSSize(width: 5, height: 8)
+        details.textContainerInset = NSSize(width: 10, height: 10)
         details.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         raw.documentView = details
 
+        let card = NSBox()
+        card.boxType = .custom
+        card.cornerRadius = 10
+        card.borderWidth = 1
+        card.borderColor = .fleetBorder
+        card.fillColor = .fleetSurface
+        card.titlePosition = .noTitle
+        card.contentViewMargins = .zero
+
         let body = NSView()
-        body.heightAnchor.constraint(greaterThanOrEqualToConstant: 85).isActive = true
-        addArrangedSubview(body)
-        for child in [header, separator, bar, body] {
+        body.heightAnchor.constraint(greaterThanOrEqualToConstant: 96).isActive = true
+
+        let cardContent = NSStackView(views: [bar, barDivider, body])
+        cardContent.orientation = .vertical
+        cardContent.alignment = .leading
+        cardContent.spacing = 8
+        cardContent.translatesAutoresizingMaskIntoConstraints = false
+        let cardHost = card.contentView!
+        cardHost.addSubview(cardContent)
+        NSLayoutConstraint.activate([
+            cardContent.leadingAnchor.constraint(equalTo: cardHost.leadingAnchor, constant: 10),
+            cardContent.trailingAnchor.constraint(equalTo: cardHost.trailingAnchor, constant: -10),
+            cardContent.topAnchor.constraint(equalTo: cardHost.topAnchor, constant: 8),
+            cardContent.bottomAnchor.constraint(equalTo: cardHost.bottomAnchor, constant: -8),
+            bar.widthAnchor.constraint(equalTo: cardContent.widthAnchor),
+            barDivider.widthAnchor.constraint(equalTo: cardContent.widthAnchor),
+            body.widthAnchor.constraint(equalTo: cardContent.widthAnchor)
+        ])
+
+        addArrangedSubview(card)
+        for child in [header, card] {
             child.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
         }
         for scroll in [overview, raw] {
@@ -132,6 +169,9 @@ final class TaskResultsPanel: NSStackView, NSTableViewDataSource, NSTableViewDel
 
     @objc private func changeView() {
         let showRaw = modes.selectedSegment == 1
+        let hideBar = job == nil || (entries.count < 2 && showRaw)
+        bar.isHidden = hideBar
+        barDivider.isHidden = hideBar
         overview.isHidden = job == nil || showRaw
         raw.isHidden = job == nil || !showRaw
         guard let job else {

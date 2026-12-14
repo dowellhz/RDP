@@ -4,7 +4,7 @@ import Foundation
 struct CLIRequest: Codable {
     enum Command: String, Codable {
         case devices, sessions, windows, desktop, window, close, status, wait, screenshot
-        case click, scroll, key, text, diagnose, tasks, report, upload, download
+        case click, scroll, key, text, diagnose, tasks, report, upload, download, install, launch
         case clipboardGet = "clipboard-get"
         case clipboardSet = "clipboard-set"
     }
@@ -14,6 +14,7 @@ struct CLIRequest: Codable {
     var window: UInt32?
     var observe: Bool?
     var high: Bool?
+    var text: Bool?
     var replace: Bool?
     var x: UInt16?
     var y: UInt16?
@@ -51,6 +52,7 @@ struct CLISession: Codable {
     var height: Int?
     var codec: String?
     var quality: String?
+    var textMode: Bool?
     var id: UUID?
     var failure: String?
     var frameAt: Double?

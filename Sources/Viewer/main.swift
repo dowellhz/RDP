@@ -33,7 +33,8 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private var pairingRow: NSStackView!
     private var listing: (host: String, wire: Wire)?
     private var pendingSSHWindows = Set<String>()
-    private var pendingCLIOpens = Set<String>()
+    private var pendingCLIOpens: [String: Task<CLISession, Error>] = [:]
+    private var cliDeviceEpoch: [String: UInt64] = [:]
     private var sessions: [String: DisplaySession] = [:]
     private var observations: [UUID: ObserveGrid] = [:]
     private var cliEndpoint: ViewerCLIEndpoint?
@@ -358,11 +359,15 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             if !Task.isCancelled { wire.cancel() }
         }
         defer { timeout.cancel(); wire.cancel() }
-        try await wire.sendJSON(HostRequest(token: token))
-        try await readHostStatus(wire)
-        let list = try JSONDecoder().decode(WindowList.self, from: await wire.readMessage())
-        guard allowEmpty || !list.windows.isEmpty else { throw RemoteError(localized("远端没有可共享的应用窗口。")) }
-        return list
+        return try await withTaskCancellationHandler {
+            try await wire.sendJSON(HostRequest(token: token))
+            try await readHostStatus(wire)
+            let list = try JSONDecoder().decode(WindowList.self, from: await wire.readMessage())
+            guard allowEmpty || !list.windows.isEmpty else { throw RemoteError(localized("远端没有可共享的应用窗口。")) }
+            return list
+        } onCancel: {
+            wire.cancel()
+        }
     }
 
     private func chooseWindow(_ list: WindowList, label: String) -> (window: RemoteWindow, video: WindowVideoSettings)? {
@@ -430,6 +435,15 @@ extension Viewer {
                 let login = try await cliLogin(mac)
                 let path = try await RemoteAdmin.transferCLIFile(request, mac: mac, login: login)
                 return CLIReply(savedTo: path)
+            case .install:
+                let login = try await cliLogin(mac)
+                let installed = try await RemoteAdmin.installCLIFile(request, mac: mac, login: login)
+                return CLIReply(savedTo: installed)
+            case .launch:
+                let login = try await cliLogin(mac)
+                let result = await RemoteAdmin.run(AdminPlan(action: .launch, argument: request.value ?? ""),
+                                                 on: mac, login: login, timeout: 20)
+                return result.succeeded ? CLIReply(text: result.output) : .failure("launch_failed", result.output)
             case .report:
                 guard let name = request.value, let action = AdminAction(rawValue: name),
                       [.check, .inventory, .software, .usage, .storage, .network].contains(action) else {
@@ -452,7 +466,11 @@ extension Viewer {
                 return .failure("invalid_arguments", "A valid window ID is required.")
             }
             if request.command == .close {
+                cliDeviceEpoch[key, default: 0] &+= 1
+                let pending = pendingCLIOpens.removeValue(forKey: key)
+                pending?.cancel()
                 if let session = sessions[key] { session.close(); return CLIReply(closed: true) }
+                if pending != nil { return CLIReply(closed: true) }
                 if observations.values.contains(where: { $0.isViewing(key) }) {
                     throw CLIError(code: "observe_grid", message: "Close this device from the observation grid in Remote Window.")
                 }
@@ -460,22 +478,69 @@ extension Viewer {
             }
             if request.command == .desktop || request.command == .window {
                 if let reused = try cliConnection(request, key: key) { return CLIReply(session: reused) }
-                pendingCLIOpens.insert(key)
-            }
-            defer {
-                if request.command == .desktop || request.command == .window { pendingCLIOpens.remove(key) }
-            }
-            switch request.command {
-            case .desktop:
-                let endpoint = DesktopEndpoint(host: mac.host, port: mac.vncPort)
-                guard let login = try await DesktopCredentials.shared.read(for: endpoint, allowInteraction: false) else {
-                    throw CLIError(code: "desktop_auth_required", message: "Connect in Remote Window and save the device’s desktop login in Keychain.")
+                let epoch = cliDeviceEpoch[key, default: 0]
+                let openTask = Task<CLISession, Error> {
+                    if request.command == .desktop {
+                        let endpoint = DesktopEndpoint(host: mac.host, port: mac.vncPort)
+                        guard let login = try await DesktopCredentials.shared.read(for: endpoint, allowInteraction: false) else {
+                            throw CLIError(code: "desktop_auth_required", message: "Connect in Remote Window and save the device’s desktop login in Keychain.")
+                        }
+                        try login.validate()
+                        guard !Task.isCancelled, cliDeviceEpoch[key, default: 0] == epoch else {
+                            throw CLIError(code: "closed", message: "The session was closed.")
+                        }
+                        if let reused = try cliConnection(request, key: key, ignorePendingCLI: true) { return reused }
+                        sessions[key]?.close()
+                        openDisplay(mac.host, mac.vncPort, login, target: nil, observe: request.observe == true)
+                    } else {
+                        let ssh = try await cliLogin(mac)
+                        guard !Task.isCancelled, cliDeviceEpoch[key, default: 0] == epoch else {
+                            throw CLIError(code: "closed", message: "The session was closed.")
+                        }
+                        guard let token = await RemoteAdmin.windowHostPairingCode(mac, login: ssh) else {
+                            throw CLIError(code: "host_not_sharing", message: "Start sharing in Remote Window Host using the same macOS account as the SSH login.")
+                        }
+                        guard !Task.isCancelled, cliDeviceEpoch[key, default: 0] == epoch else {
+                            throw CLIError(code: "closed", message: "The session was closed.")
+                        }
+                        let list = try await fetchWindowList(over: SSHTransport(mac: mac, port: 5901, login: ssh),
+                                                             token: token, timeoutSeconds: 12, allowEmpty: true)
+                        guard !Task.isCancelled, cliDeviceEpoch[key, default: 0] == epoch else {
+                            throw CLIError(code: "closed", message: "The session was closed.")
+                        }
+                        let high = list.highResolutionAvailable == true
+                        guard let target = list.windows.first(where: { $0.id == request.window }) else {
+                            throw CLIError(code: "window_not_found", message: "This window is unavailable. Run rdp windows again.")
+                        }
+                        guard request.high != true || high else {
+                            throw CLIError(code: "high_resolution_unavailable", message: "This Host does not offer high-resolution window capture.")
+                        }
+                        if let reused = try cliConnection(request, key: key, ignorePendingCLI: true) { return reused }
+                        sessions[key]?.close()
+                        openPairedWindow(mac, ssh: ssh, token: token, window: target,
+                                         observe: request.observe == true || !list.control,
+                                         video: WindowVideoSettings(captureQuality: request.high == true ? .high : nil,
+                                                                    textMode: request.text == true ? true : nil),
+                                         supportsHighResolution: high)
+                    }
+                    guard let session = sessions[key] else {
+                        throw CLIError(code: "connection_busy", message: "Another operation is already opening this device.")
+                    }
+                    return session.cliSession
                 }
-                try login.validate()
-                if let reused = try cliConnection(request, key: key, ignorePendingCLI: true) { return CLIReply(session: reused) }
-                sessions[key]?.close()
-                openDisplay(mac.host, mac.vncPort, login, target: nil, observe: request.observe == true)
-            case .windows, .window:
+                pendingCLIOpens[key] = openTask
+                defer {
+                    if cliDeviceEpoch[key, default: 0] == epoch {
+                        pendingCLIOpens.removeValue(forKey: key)
+                    }
+                }
+                do {
+                    return CLIReply(session: try await openTask.value)
+                } catch is CancellationError {
+                    throw CLIError(code: "closed", message: "The session was closed.")
+                }
+            }
+            if request.command == .windows {
                 let ssh = try await cliLogin(mac)
                 guard let token = await RemoteAdmin.windowHostPairingCode(mac, login: ssh) else {
                     throw CLIError(code: "host_not_sharing", message: "Start sharing in Remote Window Host using the same macOS account as the SSH login.")
@@ -483,29 +548,10 @@ extension Viewer {
                 let list = try await fetchWindowList(over: SSHTransport(mac: mac, port: 5901, login: ssh),
                                                      token: token, timeoutSeconds: 12, allowEmpty: true)
                 let high = list.highResolutionAvailable == true
-                if request.command == .windows {
-                    let windows = list.windows.map { CLIWindow(id: $0.id, app: $0.app, title: $0.title) }
-                    return CLIReply(windows: windows, control: list.control, highResolution: high, screenLocked: list.screenLocked)
-                }
-                guard let target = list.windows.first(where: { $0.id == request.window }) else {
-                    throw CLIError(code: "window_not_found", message: "This window is unavailable. Run rdp windows again.")
-                }
-                guard request.high != true || high else {
-                    throw CLIError(code: "high_resolution_unavailable", message: "This Host does not offer high-resolution window capture.")
-                }
-                if let reused = try cliConnection(request, key: key, ignorePendingCLI: true) { return CLIReply(session: reused) }
-                sessions[key]?.close()
-                openPairedWindow(mac, ssh: ssh, token: token, window: target,
-                                 observe: request.observe == true || !list.control,
-                                 video: WindowVideoSettings(captureQuality: request.high == true ? .high : nil),
-                                 supportsHighResolution: high)
-            default:
-                return .failure("invalid_arguments", "This CLI operation is unsupported.")
+                let windows = list.windows.map { CLIWindow(id: $0.id, app: $0.app, title: $0.title) }
+                return CLIReply(windows: windows, control: list.control, highResolution: high, screenLocked: list.screenLocked)
             }
-            guard let session = sessions[key] else {
-                return .failure("connection_busy", "Another operation is already opening this device.")
-            }
-            return CLIReply(session: session.cliSession)
+            return .failure("invalid_arguments", "This CLI operation is unsupported.")
         } catch let error as CLIError {
             return .failure(error.code, error.message)
         } catch {
@@ -540,7 +586,7 @@ extension Viewer {
     private func cliConnection(_ request: CLIRequest, key: String, ignorePendingCLI: Bool = false) throws -> CLISession? {
         guard request.expires > Date() else { throw CLIError(code: "timeout", message: "The CLI request expired.") }
         guard listing?.host != key, !pendingSSHWindows.contains(key),
-              ignorePendingCLI || !pendingCLIOpens.contains(key),
+              ignorePendingCLI || pendingCLIOpens[key] == nil,
               !observations.values.contains(where: { $0.isViewing(key) }) else {
             throw CLIError(code: "connection_busy", message: "This device is being opened or is in the observation grid.")
         }
@@ -548,7 +594,8 @@ extension Viewer {
         let state = current.cliSession
         guard state.window == request.window, state.state != "disconnected",
               (request.observe == true ? state.observing : !state.observing),
-              request.high != true || state.quality == WindowCaptureQuality.high.rawValue else {
+              request.high != true || state.quality == WindowCaptureQuality.high.rawValue,
+              request.text != true || state.textMode == true else {
             throw CLIError(code: "session_exists", message: "This device already has a session. Use --replace to switch it.")
         }
         current.show()
@@ -768,7 +815,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
                 while !Task.isCancelled {
                     guard let self, connectionID == id, !closed else { return }
                     if let pendingWindowProbe {
-                        if pendingWindowProbe.sent.duration(to: .now) >= .seconds(10) {
+                        if pendingWindowProbe.sent.duration(to: .now) >= .seconds(20) {
                             windowProbeTimedOut = true
                             wire.cancel()
                             return
@@ -804,6 +851,7 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         return CLISession(host: host, mode: target == nil ? "desktop" : "window", state: state, observing: observing,
                           title: window.title, window: target?.id, width: frame?.width, height: frame?.height,
                           codec: windowCodec, quality: target == nil ? nil : video.quality.rawValue,
+                          textMode: target == nil ? nil : video.useText,
                           id: cliSessionID, failure: connectionFailure, frameAt: latestFrameAt)
     }
 
@@ -1587,13 +1635,11 @@ private final class DisplaySession: NSObject, NSWindowDelegate {
         if previous?.width != frame.width || previous?.height != frame.height {
             let size = CGSize(width: frame.width, height: frame.height)
             if !receivedFrame, let screen = window.screen {
-                let backingScale = (target != nil && video.quality == .high) ? max(1, screen.backingScaleFactor) : 1
-                let logical = CGSize(width: size.width / backingScale, height: size.height / backingScale)
                 let available = screen.visibleFrame.size
-                let scale = min(1, (available.width - 80) / logical.width, (available.height - 100) / logical.height)
+                let scale = min(1, (available.width - 80) / size.width, (available.height - 100) / size.height)
                 let fullDesktop = target == nil
-                window.setContentSize(CGSize(width: max(fullDesktop ? 575 : 415, logical.width * scale),
-                                             height: logical.height * scale))
+                window.setContentSize(CGSize(width: max(fullDesktop ? 575 : 415, size.width * scale),
+                                             height: size.height * scale))
                 window.center()
             }
             receivedFrame = true

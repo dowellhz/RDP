@@ -38,8 +38,15 @@ final class ViewerCLIEndpoint {
     private func receive() {
         guard activeRequests < maxConcurrentRequests,
               let files = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
-        for name in files where name.hasSuffix(CLIInbox.requestSuffix) &&
-            UUID(uuidString: String(name.dropLast(CLIInbox.requestSuffix.count))) != nil {
+        let pending = files.filter {
+            $0.hasSuffix(CLIInbox.requestSuffix) &&
+            UUID(uuidString: String($0.dropLast(CLIInbox.requestSuffix.count))) != nil
+        }.sorted { lhs, rhs in
+            let left = (try? directory.appendingPathComponent(lhs).resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+            let right = (try? directory.appendingPathComponent(rhs).resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+            return left < right
+        }
+        for name in pending {
             guard activeRequests < maxConcurrentRequests else { return }
             let file = directory.appendingPathComponent(name)
             let reply = file.deletingPathExtension().appendingPathExtension("reply")

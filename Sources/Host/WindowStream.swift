@@ -2,8 +2,13 @@ import CoreMedia
 import Foundation
 import ScreenCaptureKit
 
+private enum WindowStreamEvent {
+    case frame(CMSampleBuffer)
+    case refine
+}
+
 private final class WindowStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate {
-    let frames = AsyncThrowingStream<CMSampleBuffer, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    let events = AsyncThrowingStream<WindowStreamEvent, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
     private let clock = ContinuousClock()
     private let lock = NSLock()
     private var lastActivity = ContinuousClock.now
@@ -17,18 +22,18 @@ private final class WindowStreamOutput: NSObject, SCStreamOutput, SCStreamDelega
         let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]]
         guard let value = attachments?.first?[.status] as? Int, let status = SCFrameStatus(rawValue: value) else { return }
         if status == .stopped {
-            frames.continuation.finish(throwing: WindowCaptureStalled())
+            events.continuation.finish(throwing: WindowCaptureStalled())
             return
         }
         // Idle confirms capture is running even though there is no new image to send.
         if status == .idle || (status == .complete && CMSampleBufferGetImageBuffer(buffer) != nil) {
             lock.withLock { lastActivity = clock.now }
-            if status == .complete { frames.continuation.yield(buffer) }
+            if status == .complete { events.continuation.yield(.frame(buffer)) }
         }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: any Error) {
-        frames.continuation.finish(throwing: error)
+        events.continuation.finish(throwing: error)
     }
 }
 
@@ -40,12 +45,16 @@ private struct WindowCaptureStalled: LocalizedError {
 
 @MainActor
 func streamWindowVideo(_ capture: WindowCapture, bitrateKbps: Int?, textMode: Bool = false, to wire: Wire) async throws {
+    var stallRetries = 1
     while !Task.isCancelled {
         do {
             try await streamUntilResize(capture, bitrateKbps: bitrateKbps, textMode: textMode, to: wire)
             return
         } catch is WindowResized {
             // Reconfigure capture and send a fresh keyframe at the new dimensions.
+            continue
+        } catch is WindowCaptureStalled where stallRetries > 0 {
+            stallRetries -= 1
             continue
         }
     }
@@ -75,14 +84,14 @@ private func streamUntilResize(_ capture: WindowCapture, bitrateKbps: Int?, text
     let startup = Task {
         try? await Task.sleep(for: .seconds(4))
         if !Task.isCancelled {
-            output.frames.continuation.finish(throwing: RemoteError(localized("窗口视频未收到首帧。")))
+            output.events.continuation.finish(throwing: RemoteError(localized("窗口视频未收到首帧。")))
         }
     }
     let health = Task {
         while !Task.isCancelled {
             do { try await Task.sleep(for: .seconds(1)) } catch { return }
             if output.stalled {
-                output.frames.continuation.finish(throwing: WindowCaptureStalled())
+                output.events.continuation.finish(throwing: WindowCaptureStalled())
                 return
             }
         }
@@ -100,34 +109,57 @@ private func streamUntilResize(_ capture: WindowCapture, bitrateKbps: Int?, text
                 capture.input.setFrame(current.frame, width: width, height: height)
             } catch is CancellationError { return }
             catch {
-                output.frames.continuation.finish(throwing: error)
+                output.events.continuation.finish(throwing: error)
                 return
             }
         }
     }
+    var refinement: Task<Void, Never>?
+    var lastNV12: CVPixelBuffer?
+    var lastPTS = CMTime.zero
     do {
         defer {
+            refinement?.cancel()
             startup.cancel()
             health.cancel()
             geometry.cancel()
         }
         var first = true
-        for try await frame in output.frames.stream {
+        for try await event in output.events.stream {
             try Task.checkCancellation()
-            guard let buffer = CMSampleBufferGetImageBuffer(frame) else { continue }
-            guard CVPixelBufferGetWidth(buffer) == width, CVPixelBufferGetHeight(buffer) == height else {
-                throw RemoteError(localized("窗口采集返回了意外的视频尺寸。"))
-            }
             var message: Data
-            if let textEncoder {
-                guard let update = try await textEncoder.update(buffer) else { continue }
-                message = first ? WindowTextEncoder.startMessage(width: width, height: height) : Data()
-                message.append(update)
-            } else {
-                guard let packet = try await encoder?.encode(buffer, at: CMSampleBufferGetPresentationTimeStamp(frame),
-                                                             forceKeyFrame: first) else { continue }
-                if first && packet.parameters == nil { throw RemoteError(localized("窗口视频未收到关键帧。")) }
+            switch event {
+            case .refine:
+                refinement = nil
+                guard !first, let lastNV12, let encoder else { continue }
+                lastPTS = CMTimeAdd(lastPTS, CMTime(value: 1, timescale: 1000))
+                guard let packet = try await encoder.encode(lastNV12, at: lastPTS, forceKeyFrame: true) else { continue }
                 message = try packet.message()
+            case .frame(let frame):
+                refinement?.cancel()
+                refinement = nil
+                guard let buffer = CMSampleBufferGetImageBuffer(frame) else { continue }
+                guard CVPixelBufferGetWidth(buffer) == width, CVPixelBufferGetHeight(buffer) == height else {
+                    throw RemoteError(localized("窗口采集返回了意外的视频尺寸。"))
+                }
+                if let textEncoder {
+                    guard let update = try await textEncoder.update(buffer) else { continue }
+                    message = first ? WindowTextEncoder.startMessage(width: width, height: height) : Data()
+                    message.append(update)
+                } else {
+                    let pts = CMSampleBufferGetPresentationTimeStamp(frame)
+                    guard let packet = try await encoder?.encode(buffer, at: pts, forceKeyFrame: first) else { continue }
+                    if first && packet.parameters == nil { throw RemoteError(localized("窗口视频未收到关键帧。")) }
+                    message = try packet.message()
+                    if packet.parameters == nil {
+                        copyNV12(buffer, into: &lastNV12, width: width, height: height)
+                        lastPTS = pts
+                        refinement = Task {
+                            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                            if !Task.isCancelled { output.events.continuation.yield(.refine) }
+                        }
+                    }
+                }
             }
             startup.cancel()
             if first {
@@ -142,4 +174,33 @@ private func streamUntilResize(_ capture: WindowCapture, bitrateKbps: Int?, text
         throw error
     }
     try? await stream.stopCapture()
+}
+
+private func copyNV12(_ source: CVPixelBuffer, into destination: inout CVPixelBuffer?, width: Int, height: Int) {
+    if destination == nil {
+        var created: CVPixelBuffer?
+        guard CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                                  [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &created) == kCVReturnSuccess else {
+            return
+        }
+        destination = created
+    }
+    guard let destination else { return }
+    CVPixelBufferLockBaseAddress(source, .readOnly)
+    CVPixelBufferLockBaseAddress(destination, [])
+    defer {
+        CVPixelBufferUnlockBaseAddress(destination, [])
+        CVPixelBufferUnlockBaseAddress(source, .readOnly)
+    }
+    for plane in 0..<min(CVPixelBufferGetPlaneCount(source), CVPixelBufferGetPlaneCount(destination)) {
+        guard let srcBase = CVPixelBufferGetBaseAddressOfPlane(source, plane),
+              let dstBase = CVPixelBufferGetBaseAddressOfPlane(destination, plane) else { continue }
+        let rows = min(CVPixelBufferGetHeightOfPlane(source, plane), CVPixelBufferGetHeightOfPlane(destination, plane))
+        let srcStride = CVPixelBufferGetBytesPerRowOfPlane(source, plane)
+        let dstStride = CVPixelBufferGetBytesPerRowOfPlane(destination, plane)
+        let rowBytes = min(CVPixelBufferGetWidthOfPlane(source, plane) * (plane == 0 ? 1 : 2), min(srcStride, dstStride))
+        for row in 0..<rows {
+            dstBase.advanced(by: row * dstStride).copyMemory(from: srcBase.advanced(by: row * srcStride), byteCount: rowBytes)
+        }
+    }
 }
