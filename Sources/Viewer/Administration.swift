@@ -96,6 +96,7 @@ enum AdminAction: String, Codable, CaseIterable {
     var requiresLocalItem: Bool { self == .upload || self == .download || self == .install }
     var requiresSSH: Bool { self != .check && self != .wake }
     var needsConfirmation: Bool { [.install, .quit, .trash, .sleep, .restart, .shutdown, .logout].contains(self) }
+    var showInPicker: Bool { self != .launch }
 }
 
 struct AdminPlan: Codable {
@@ -543,6 +544,23 @@ enum RemoteAdmin {
         case .open: return "/usr/bin/open \(value)"
         case .launch:
             if plan.argument.hasPrefix("/") {
+                if plan.argument.lowercased().hasSuffix(".app") {
+                    return """
+                    app=\(value)
+                    /usr/bin/open "$app" || exit $?
+                    bundle_id=$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null || true)
+                    if [ -n "$bundle_id" ]; then
+                        for _ in 1 2 3 4 5; do
+                            asn=$(/usr/bin/lsappinfo find bundleid="$bundle_id" 2>/dev/null | /usr/bin/sed -n '1s/:$//p')
+                            if [ -n "$asn" ]; then
+                                /usr/bin/lsappinfo info -only pid "$asn" 2>/dev/null || true
+                                break
+                            fi
+                            /bin/sleep 0.3
+                        done
+                    fi
+                    """
+                }
                 return "/usr/bin/open \(value)"
             }
             let looksLikeBundleID = plan.argument.contains(".") &&

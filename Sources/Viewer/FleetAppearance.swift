@@ -55,6 +55,8 @@ final class FleetButton: NSButton {
 
     private let kind: Kind
     private let compact: Bool
+    private var hovered = false
+    private var tracking: NSTrackingArea?
 
     init(_ title: String, kind: Kind, symbol: String?, compact: Bool = false, target: AnyObject?, action: Selector) {
         self.kind = kind
@@ -67,13 +69,13 @@ final class FleetButton: NSButton {
         setButtonType(.momentaryChange)
         let fontSize: CGFloat = compact ? 13 : 14
         font = .systemFont(ofSize: fontSize, weight: kind == .primary ? .semibold : .medium)
-        if let symbol {
-            image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            if compact { image?.isTemplate = true }
+        imageHugsTitle = true
+        if let symbol, let base = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
+            let symbolSize: CGFloat = symbol == "chevron.down" ? 10.5 : (compact ? 11.5 : 12.5)
+            image = base.withSymbolConfiguration(.init(pointSize: symbolSize, weight: .medium)) ?? base
+            image?.isTemplate = true
             imagePosition = title.isEmpty ? .imageOnly : .imageLeading
         }
-        let tint: NSColor = kind == .primary ? .fleetPrimaryInk : .labelColor
-        contentTintColor = tint
         setFleetTitle(title)
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -81,27 +83,84 @@ final class FleetButton: NSButton {
 
     required init?(coder: NSCoder) { nil }
 
+    override var isEnabled: Bool {
+        didSet {
+            if !isEnabled { hovered = false }
+            refreshColors()
+            needsDisplay = true
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard isEnabled else { return }
+        hovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        needsDisplay = true
+    }
+
     func setFleetTitle(_ title: String) {
         self.title = title
+        refreshColors()
+    }
+
+    private func refreshColors() {
         let fontSize: CGFloat = compact ? 13 : 14
+        let ink: NSColor
+        if kind == .primary {
+            ink = isEnabled ? .fleetPrimaryInk : .fleetPrimaryInk.withAlphaComponent(0.65)
+        } else {
+            ink = isEnabled ? .labelColor : .tertiaryLabelColor
+        }
+        contentTintColor = ink
         attributedTitle = NSAttributedString(string: title, attributes: [
             .font: font ?? NSFont.systemFont(ofSize: fontSize),
-            .foregroundColor: kind == .primary ? NSColor.fleetPrimaryInk : NSColor.labelColor
+            .foregroundColor: ink
         ])
     }
 
     override var intrinsicContentSize: NSSize {
         let original = super.intrinsicContentSize
-        let additionalWidth: CGFloat = kind == .plain ? (compact ? 10 : 14) : (compact ? 18 : 22)
-        return NSSize(width: max(compact ? 30 : 33, original.width + additionalWidth), height: compact ? 29 : 32)
+        let additionalWidth: CGFloat = kind == .plain ? (compact ? 12 : 16) : (compact ? 20 : 26)
+        return NSSize(width: max(compact ? 30 : 34, original.width + additionalWidth), height: compact ? 28 : 31)
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if kind != .plain || isHighlighted {
-            let color: NSColor = kind == .primary ? .fleetPrimary : .fleetSelection
-            let opacity: CGFloat = !isEnabled ? 0.45 : isHighlighted ? 0.82 : 1
-            color.withAlphaComponent(opacity).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        let radius: CGFloat = compact ? 7 : 8
+        let rect = bounds
+        switch kind {
+        case .primary:
+            let alpha: CGFloat = !isEnabled ? 0.42 : isHighlighted ? 0.78 : hovered ? 0.90 : 1
+            NSColor.fleetPrimary.withAlphaComponent(alpha).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+        case .secondary:
+            let alpha: CGFloat = !isEnabled ? 0.45 : isHighlighted ? 0.75 : hovered ? 1 : 0.92
+            NSColor.fleetSelection.withAlphaComponent(alpha).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            if isEnabled {
+                NSColor.fleetBorder.withAlphaComponent(hovered ? 0.9 : 0.6).setStroke()
+                let border = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
+                border.lineWidth = 1
+                border.stroke()
+            }
+        case .plain:
+            if isHighlighted || (hovered && isEnabled) {
+                let alpha: CGFloat = isHighlighted ? 0.92 : 0.65
+                NSColor.fleetSelection.withAlphaComponent(alpha).setFill()
+                NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            }
         }
         super.draw(dirtyRect)
     }

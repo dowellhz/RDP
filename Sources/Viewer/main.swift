@@ -48,8 +48,8 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         self?.openDisplay(mac.host, mac.vncPort, login, target: nil, makeTransport: {
             SSHTransport(mac: mac, port: mac.vncPort, login: ssh)
         })
-    } tunnelWindow: { [weak self] mac, ssh in
-        self?.openWindowViaSSH(mac, ssh: ssh)
+    } tunnelWindow: { [weak self] mac, ssh, launchTarget in
+        self?.openWindowViaSSH(mac, ssh: ssh, launchTarget: launchTarget)
     } focusConnection: { [weak self] host in
         self?.focusConnection(to: host) ?? false
     }
@@ -290,15 +290,39 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         }
     }
 
-    private func openWindowViaSSH(_ mac: ManagedMac, ssh: SSHLogin) {
+    private func openWindowViaSSH(_ mac: ManagedMac, ssh: SSHLogin, launchTarget: WindowLaunchTarget? = nil) {
         let key = remoteDeviceKey(mac.host)
         guard !pendingSSHWindows.contains(key) else { return }
-        if sessions[key] == nil && focusConnection(to: mac.host) { return }
+        if launchTarget == nil && sessions[key] == nil && focusConnection(to: mac.host) { return }
         pendingSSHWindows.insert(key)
         Task {
             defer { pendingSSHWindows.remove(key) }
             do {
-                let automatic = await RemoteAdmin.windowHostPairingCode(mac, login: ssh)
+                var existingWindowIDs: Set<UInt32> = []
+                var launchedPID: pid_t?
+                if let launchTarget {
+                    if let token = await RemoteAdmin.windowHostPairingCode(mac, login: ssh),
+                       let before = try? await fetchWindowList(over: SSHTransport(mac: mac, port: 5901, login: ssh),
+                                                               token: token, timeoutSeconds: 4, allowEmpty: true) {
+                        existingWindowIDs = Set(before.windows.map(\.id))
+                    }
+                    let result = await RemoteAdmin.run(AdminPlan(action: .launch, argument: launchTarget.path),
+                                                       on: mac, login: ssh, timeout: 20)
+                    guard result.succeeded else {
+                        let dialog = NSAlert()
+                        dialog.messageText = localized("启动应用失败")
+                        dialog.informativeText = result.output
+                        dialog.runModal()
+                        return
+                    }
+                    launchedPID = launchedPIDFromOutput(result.output)
+                }
+
+                var automatic = await RemoteAdmin.windowHostPairingCode(mac, login: ssh)
+                if automatic == nil && launchTarget != nil {
+                    try? await Task.sleep(for: .milliseconds(700))
+                    automatic = await RemoteAdmin.windowHostPairingCode(mac, login: ssh)
+                }
                 let visible: String?
                 if automatic == nil {
                     visible = await sessions[key]?.pairingCodeInFrame()
@@ -306,12 +330,34 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                     visible = nil
                 }
                 let candidate = automatic ?? visible
-                var pairing = try await pairedWindows(mac, ssh: ssh, candidate: candidate)
+                var pairing = try await pairedWindows(mac, ssh: ssh, candidate: candidate, allowEmpty: launchTarget != nil)
                 if pairing == nil {
                     guard let code = await fleet.promptWindowPairing(mac) else { return }
-                    pairing = try await pairedWindows(mac, ssh: ssh, candidate: code, allowManualFallback: false)
+                    pairing = try await pairedWindows(mac, ssh: ssh, candidate: code,
+                                                        allowManualFallback: false, allowEmpty: launchTarget != nil)
                 }
-                guard let (token, list) = pairing, let selection = chooseWindow(list, label: mac.label) else { return }
+                guard let pairing else { return }
+                let token = pairing.0
+                var list = pairing.1
+                let selection: (window: RemoteWindow, video: WindowVideoSettings)?
+                if let launchTarget {
+                    var target = autoSelectWindow(in: list.windows, appName: launchTarget.appName,
+                                                  pid: launchedPID, existingWindowIDs: existingWindowIDs)
+                    for _ in 0..<8 where target == nil {
+                        try await Task.sleep(for: .milliseconds(450))
+                        list = try await fetchWindowList(over: SSHTransport(mac: mac, port: 5901, login: ssh),
+                                                         token: token, timeoutSeconds: 12, allowEmpty: true)
+                        target = autoSelectWindow(in: list.windows, appName: launchTarget.appName,
+                                                  pid: launchedPID, existingWindowIDs: existingWindowIDs)
+                    }
+                    guard let target else { return }
+                    let settings = WindowVideoSettings(captureQuality: target.prefersLosslessText ? .high : nil,
+                                                       textMode: target.prefersLosslessText ? true : nil)
+                    selection = (target, settings)
+                } else {
+                    selection = chooseWindow(list, label: mac.label)
+                }
+                guard let selection else { return }
                 sessions[key]?.close()
                 pendingSSHWindows.remove(key)
                 openPairedWindow(mac, ssh: ssh, token: token, window: selection.window,
@@ -324,6 +370,36 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                 dialog.runModal()
             }
         }
+    }
+
+    private func launchedPIDFromOutput(_ output: String) -> pid_t? {
+        guard let range = output.range(of: #""pid"\s*=\s*([0-9]+)"#, options: .regularExpression) else { return nil }
+        let digits = output[range].split(whereSeparator: { !$0.isNumber }).last
+        return digits.flatMap { pid_t($0) }
+    }
+
+    private func autoSelectWindow(in windows: [RemoteWindow], appName: String,
+                                  pid: pid_t?, existingWindowIDs: Set<UInt32>) -> RemoteWindow? {
+        func best(_ candidates: [RemoteWindow]) -> RemoteWindow? {
+            candidates.first { !$0.title.isEmpty } ?? candidates.first
+        }
+        let pidMatches = pid.map { id in windows.filter { $0.ownerPID == id } } ?? []
+        if let freshPIDMatch = best(pidMatches.filter { !existingWindowIDs.contains($0.id) }) {
+            return freshPIDMatch
+        }
+        if let existingPIDMatch = best(pidMatches) {
+            return existingPIDMatch
+        }
+        if !existingWindowIDs.isEmpty {
+            let newWindows = windows.filter { !existingWindowIDs.contains($0.id) }
+            if let fresh = best(newWindows) { return fresh }
+        }
+        let nameMatches = windows.filter {
+            $0.app.caseInsensitiveCompare(appName) == .orderedSame ||
+            $0.app.localizedCaseInsensitiveContains(appName) ||
+            appName.localizedCaseInsensitiveContains($0.app)
+        }
+        return best(nameMatches)
     }
 
     private func openPairedWindow(_ mac: ManagedMac, ssh: SSHLogin, token: String, window: RemoteWindow,
@@ -341,11 +417,11 @@ final class Viewer: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     }
 
     private func pairedWindows(_ mac: ManagedMac, ssh: SSHLogin, candidate: String?,
-                               allowManualFallback: Bool = true) async throws -> (String, WindowList)? {
+                               allowManualFallback: Bool = true, allowEmpty: Bool = false) async throws -> (String, WindowList)? {
         guard let candidate else { return nil }
         do {
             let wire = SSHTransport(mac: mac, port: 5901, login: ssh)
-            return (candidate, try await fetchWindowList(over: wire, token: candidate, timeoutSeconds: 12))
+            return (candidate, try await fetchWindowList(over: wire, token: candidate, timeoutSeconds: 12, allowEmpty: allowEmpty))
         } catch let error as WindowHostRejection where allowManualFallback && error.message == hostPairingRejected {
             return nil
         }

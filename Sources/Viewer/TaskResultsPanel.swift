@@ -4,8 +4,11 @@ import AppKit
 final class TaskResultsPanel: NSStackView, NSTableViewDataSource, NSTableViewDelegate {
     private struct Entry {
         let name: String
+        let device: ManagedMac?
         let result: TaskResult?
     }
+
+    var onLaunchApp: ((ManagedMac, String, String) -> Void)?
 
     private let modes = NSSegmentedControl(labels: [localized("概览"), localized("原始输出")], trackingMode: .selectOne, target: nil, action: nil)
     private let targets = NSPopUpButton()
@@ -21,6 +24,7 @@ final class TaskResultsPanel: NSStackView, NSTableViewDataSource, NSTableViewDel
     private var job: AdminJob?
     private var entries: [Entry] = []
     private var rows: [TaskReportRow] = []
+    private var launchTargets: [Int: (device: ManagedMac, name: String, path: String)] = [:]
 
     init(trailingAction: NSView? = nil) {
         super.init(frame: .zero)
@@ -71,7 +75,7 @@ final class TaskResultsPanel: NSStackView, NSTableViewDataSource, NSTableViewDel
         table.addTableColumn(column)
         table.headerView = nil
         table.rowSizeStyle = .custom
-        table.intercellSpacing = NSSize(width: 0, height: 3)
+        table.intercellSpacing = NSSize(width: 0, height: 4)
         table.backgroundColor = .clear
         table.selectionHighlightStyle = .none
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
@@ -147,9 +151,9 @@ final class TaskResultsPanel: NSStackView, NSTableViewDataSource, NSTableViewDel
         var remaining = selected?.results ?? []
         entries = (selected?.devices ?? []).map { device in
             let match = remaining.firstIndex { $0.deviceID == device.id || ($0.deviceID == nil && $0.host == device.label) }
-            return Entry(name: device.label, result: match.map { remaining.remove(at: $0) })
+            return Entry(name: device.label, device: device, result: match.map { remaining.remove(at: $0) })
         }
-        entries += remaining.map { Entry(name: $0.host, result: $0) }
+        entries += remaining.map { Entry(name: $0.host, device: nil, result: $0) }
         targets.removeAllItems()
         targets.addItem(withTitle: localized("全部设备"))
         for (index, entry) in entries.enumerated() {
@@ -176,6 +180,7 @@ final class TaskResultsPanel: NSStackView, NSTableViewDataSource, NSTableViewDel
         raw.isHidden = job == nil || !showRaw
         guard let job else {
             rows = []
+            launchTargets = [:]
             table.reloadData()
             details.string = ""
             status.stringValue = ""
@@ -197,20 +202,39 @@ final class TaskResultsPanel: NSStackView, NSTableViewDataSource, NSTableViewDel
             return
         }
 
-        rows = visible.flatMap { entry -> [TaskReportRow] in
+        var nextRows: [TaskReportRow] = []
+        var nextTargets: [Int: (device: ManagedMac, name: String, path: String)] = [:]
+        for entry in visible {
             guard let result = entry.result else {
-                return [TaskReportRow(title: entry.name, value: job.finished != nil ? localized("未运行") : localized("待完成"),
-                                      symbol: "clock", section: true)]
+                nextRows.append(TaskReportRow(title: entry.name, value: job.finished != nil ? localized("未运行") : localized("待完成"),
+                                              symbol: "clock", section: true))
+                continue
             }
-            let section = TaskReportRow(title: entry.name, value: result.succeeded ? localized("成功") : localized("失败"),
-                                        symbol: result.succeeded ? "checkmark.circle" : "exclamationmark.circle",
-                                        succeeded: result.succeeded, section: true)
+            nextRows.append(TaskReportRow(title: entry.name, value: result.succeeded ? localized("成功") : localized("失败"),
+                                          symbol: result.succeeded ? "checkmark.circle" : "exclamationmark.circle",
+                                          succeeded: result.succeeded, section: true))
             let report = TaskReport.rows(for: job.plan.action, output: result.output)
-            if !report.isEmpty { return [section] + report }
-            let first = result.output.split(whereSeparator: \.isNewline).first.map(String.init) ?? localized("无输出")
-            return [section, TaskReportRow(title: first, detail: localized("可切换到「原始输出」查看详情"), symbol: "doc.text")]
+            if report.isEmpty {
+                let first = result.output.split(whereSeparator: \.isNewline).first.map(String.init) ?? localized("无输出")
+                nextRows.append(TaskReportRow(title: first, detail: localized("可切换到「原始输出」查看详情"), symbol: "doc.text"))
+                continue
+            }
+            for row in report {
+                let rowIndex = nextRows.count
+                nextRows.append(row)
+                if job.plan.action == .software, let device = entry.device, let path = row.detail, !path.isEmpty {
+                    nextTargets[rowIndex] = (device, row.title, path)
+                }
+            }
         }
+        rows = nextRows
+        launchTargets = nextTargets
         table.reloadData()
+    }
+
+    @objc private func launchRowApp(_ sender: NSButton) {
+        guard let target = launchTargets[sender.tag] else { return }
+        onLaunchApp?(target.device, target.name, target.path)
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
@@ -218,7 +242,7 @@ final class TaskResultsPanel: NSStackView, NSTableViewDataSource, NSTableViewDel
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         if rows[row].usage != nil { return 61 }
-        return rows[row].detail == nil ? 30 : 48
+        return rows[row].detail == nil ? 30 : 52
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -231,7 +255,16 @@ final class TaskResultsPanel: NSStackView, NSTableViewDataSource, NSTableViewDel
         let icon = NSImageView(image: NSImage(systemSymbolName: item.symbol ?? "doc", accessibilityDescription: nil) ?? NSImage())
         icon.contentTintColor = item.succeeded.map { $0 ? .systemGreen : .systemRed } ?? .secondaryLabelColor
         icon.widthAnchor.constraint(equalToConstant: 16).isActive = true
-        let header = NSStackView(views: [icon, name, NSView(), value])
+        var headerViews: [NSView] = [icon, name, NSView(), value]
+        if launchTargets[row] != nil {
+            value.isHidden = item.value.isEmpty
+            let launch = FleetButton(localized("启动"), kind: .secondary, symbol: "play.fill",
+                                     compact: true, target: self, action: #selector(launchRowApp(_:)))
+            launch.tag = row
+            launch.toolTip = localized("启动并打开窗口")
+            headerViews.append(launch)
+        }
+        let header = NSStackView(views: headerViews)
         header.alignment = .centerY
         header.spacing = 7
         let stack = NSStackView(views: [header])

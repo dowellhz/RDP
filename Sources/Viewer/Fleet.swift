@@ -48,13 +48,13 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     private let grid: ([(ManagedMac, DesktopLogin)]) -> Void
     private let quick: () -> Void
     private let tunnelDesktop: (ManagedMac, DesktopLogin, SSHLogin) -> Void
-    private let tunnelWindow: (ManagedMac, SSHLogin) -> Void
+    private let tunnelWindow: (ManagedMac, SSHLogin, WindowLaunchTarget?) -> Void
     private let focusConnection: (String) -> Bool
 
     init(connect: @escaping (ManagedMac, DesktopLogin, Bool) -> Void,
          grid: @escaping ([(ManagedMac, DesktopLogin)]) -> Void, quick: @escaping () -> Void,
          tunnelDesktop: @escaping (ManagedMac, DesktopLogin, SSHLogin) -> Void,
-         tunnelWindow: @escaping (ManagedMac, SSHLogin) -> Void,
+         tunnelWindow: @escaping (ManagedMac, SSHLogin, WindowLaunchTarget?) -> Void,
          focusConnection: @escaping (String) -> Bool = { _ in false }) {
         self.connect = connect
         self.grid = grid
@@ -387,6 +387,9 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         taskExportButton = button(localized("导出结果"), #selector(exportResults),
                                   symbol: "square.and.arrow.up", compact: true)
         let results = TaskResultsPanel(trailingAction: taskExportButton)
+        results.onLaunchApp = { [weak self] mac, name, path in
+            self?.launchAndOpenWindow(mac: mac, name: name, path: path)
+        }
         results.setContentHuggingPriority(.defaultLow, for: .vertical)
         taskResults = results
 
@@ -406,7 +409,7 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         actions.addItem(withTitle: localized("选择任务…"))
         for category in AdminAction.Category.allCases {
             actions.menu?.addItem(.sectionHeader(title: category.title))
-            for action in AdminAction.allCases where action.category == category {
+            for action in AdminAction.allCases where action.category == category && action.showInPicker {
                 actions.addItem(withTitle: action.title)
                 actions.lastItem?.representedObject = action.rawValue
             }
@@ -919,7 +922,19 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
             defer { loginPromptActive = false }
             guard let mac = configureSSH(for: [selected], operation: localized("打开远端窗口"))?.first,
                   let ssh = await connectSSH(mac) else { return }
-            tunnelWindow(mac, ssh)
+            tunnelWindow(mac, ssh, nil)
+        }
+    }
+
+    private func launchAndOpenWindow(mac: ManagedMac, name: String, path: String) {
+        guard !loginPromptActive else { return }
+        loginPromptActive = true
+        Task {
+            defer { loginPromptActive = false }
+            guard let target = configureSSH(for: [mac], operation: localized("启动应用"))?.first,
+                  let ssh = await connectSSH(target) else { return }
+            status.stringValue = localized("正在启动 %1$@…", name)
+            tunnelWindow(target, ssh, WindowLaunchTarget(appName: name, path: path))
         }
     }
 
@@ -1275,4 +1290,9 @@ final class Fleet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearc
 
 private final class FlippedContentView: NSView {
     override var isFlipped: Bool { true }
+}
+
+struct WindowLaunchTarget {
+    let appName: String
+    let path: String
 }

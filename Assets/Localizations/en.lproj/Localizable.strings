@@ -95,6 +95,11 @@
 "安装软件" = "Install Software";
 "打开应用或文件" = "Open App or File";
 "启动应用" = "Launch Application";
+"启动" = "Launch";
+"启动并打开窗口" = "Launch app and open its remote window";
+"正在启动 %1$@…" = "Launching %1$@…";
+"已在远端启动 %1$@" = "Launched %1$@ on the remote Mac.";
+"启动应用失败" = "Could Not Launch Application";
 "退出应用" = "Quit App";
 "创建文件夹" = "Create Folder";
 "移到远端废纸篓" = "Move to Remote Trash";
